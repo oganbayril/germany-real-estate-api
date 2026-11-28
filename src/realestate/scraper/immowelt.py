@@ -44,6 +44,17 @@ _LOC_RE = re.compile(r"<loc>([^<]+)</loc>")
 _EXPOSE_RE = re.compile(r"/expose/([0-9a-f-]{36})")
 # the city segment of a search URL, e.g. "/koln-50769/" or "/frankfurt-am-main-60308/"
 _CITY_SEG_RE = re.compile(r"/([a-z]+(?:-[a-z]+)*)-\d{4,5}/")
+# Search-URL path segments never worth fetching. "/neubau/" (new-build) result
+# pages sit behind a DataDome captcha for every visitor, home connections
+# included (checked 2026-11-29): each one cost three blocked attempts, and
+# until a single blocked URL stopped being fatal, it ended the whole run.
+_SKIP_SEGMENTS = ("/neubau/",)
+
+
+def _fetchable(url: str) -> bool:
+    return not any(seg in url for seg in _SKIP_SEGMENTS)
+
+
 _NUM_RE = re.compile(r"-?\d[\d.]*(?:,\d+)?")
 _MIN_CARDS_FOR_LAYOUT_CHECK = 5
 _KEYFACTS_RE = re.compile(r"\d\s*(?:Zimmer|m²)")
@@ -102,7 +113,8 @@ class ImmoweltSource:
         if datetime.now(UTC) - built_at > self._cache_max_age:
             log.info("discovery cache is stale; rebuilding from sitemaps")
             return None
-        pool = [(c, u) for c, u in data.get("urls", []) if c in self.cities]
+        # _fetchable also filters caches built before a segment was skipped
+        pool = [(c, u) for c, u in data.get("urls", []) if c in self.cities and _fetchable(u)]
         # Caches from before this was recorded: the cities they have urls for.
         built_for = set(data.get("cities") or {c for c, _ in data.get("urls", [])})
         missing = set(self.cities) - built_for
@@ -158,7 +170,7 @@ class ImmoweltSource:
             taken = dict.fromkeys(wanted, 0)
             for url in _LOC_RE.findall(sub_xml):
                 match = _CITY_SEG_RE.search(url)
-                if not match or url in seen:
+                if not match or url in seen or not _fetchable(url):
                     continue
                 slug = match.group(1)
                 if slug not in wanted or per_city[slug] >= _POOL_PER_CITY or taken[slug] >= quota:

@@ -149,19 +149,32 @@ def _diagnostics(request_log: list[dict[str, Any]], settings: Settings, cap: int
     }
 
 
+# Distinct search URLs blocked in a row before the run gives up. One blocked
+# URL can be that page alone (some result pages always get a captcha); a
+# second in a row, right after, is the IP being challenged.
+MAX_CONSECUTIVE_BLOCKED = 2
+
+
 def _run(
     client: ScrapeClient, source: Source, run_id: int, dry_run: bool, stats: ScrapeStats
 ) -> None:
     seen: set[str] = set()
+    blocked_in_a_row = 0
 
     for task in source.discover(lambda url: client.get(url).text):
         try:
             html = client.get(task.url).text
-        except BlockedError:
-            raise
+        except BlockedError as exc:
+            blocked_in_a_row += 1
+            if blocked_in_a_row >= MAX_CONSECUTIVE_BLOCKED:
+                raise
+            stats.errors.append(f"search {task.url}: {exc} (skipped)")
+            log.warning("skipping blocked url, trying the next one: %s", task.url)
+            continue
         except ScrapeError as exc:
             stats.errors.append(f"search {task.url}: {exc}")
             continue
+        blocked_in_a_row = 0
         stats.pages_fetched += 1
 
         for record in source.parse_listings(html, task):

@@ -135,6 +135,11 @@ systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_RO
   pages per city unchanged, after four clean runs at 120-240s. Pages per city
   5 → 7 on 2026-11-13 after four clean 10-city runs, to bring the slow new
   cities (Düsseldorf, Hannover: ~10-20 new listings a run) to 150 sooner.
+  Runs #27-#30 (from 2026-11-16) then ended `partial` after 2-16 pages. Not
+  the pace: the URL pool rebuilt that day had picked up `/neubau/` (new-build)
+  searches, which immowelt captchas for every visitor, and one blocked URL
+  ended the run. Those URLs are now skipped, and a run only stops after two
+  different URLs in a row are blocked.
 - **Retrain** — VPS, `Sat 04:00`. It first cross-validates every model type in
   `RE_TRAIN_CANDIDATES` and keeps the live type unless another is at least
   `RE_TRAIN_SWITCH_MARGIN_PTS` better city-only (MODEL_CARD.md, "Model

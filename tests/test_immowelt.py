@@ -100,6 +100,38 @@ def test_discover_handles_multi_word_city_slugs(tmp_path: Path) -> None:
     assert all("/frankfurt-am-main-" in t.url and t.city == "frankfurt" for t in tasks)
 
 
+def test_discover_skips_new_build_search_urls(tmp_path: Path) -> None:
+    # immowelt captchas /neubau/ result pages for every visitor
+    cache = tmp_path / "c.json"
+    neubau = "https://www.immowelt.de/suche/kaufen/wohnung/neubau/berlin-10115/mitte-10117/nbh1"
+    normal = "https://www.immowelt.de/suche/kaufen/wohnung/zimmer-3/berlin-10115/mitte-10117/nbh2"
+    pages = {
+        "https://www.immowelt.de/sitemaps/sitemap_index.xml": (
+            "<sitemapindex><sitemap><loc>https://www.immowelt.de/sitemaps/BUY_APARTMENT_X/x_1.xml"
+            "</loc></sitemap></sitemapindex>"
+        ),
+        "https://www.immowelt.de/sitemaps/BUY_APARTMENT_X/x_1.xml": (
+            f"<urlset><url><loc>{neubau}</loc></url><url><loc>{normal}</loc></url></urlset>"
+        ),
+    }
+    src = ImmoweltSource(cities=["berlin"], cache_path=cache)
+    assert [t.url for t in src.discover(lambda u: pages[u])] == [normal]
+
+    # and a cache built before the rule drops them too, without a rebuild
+    cache.write_text(
+        json.dumps(
+            {
+                "built_at": "2999-01-01T00:00:00+00:00",
+                "cities": ["berlin"],
+                "urls": [["berlin", neubau], ["berlin", normal]],
+            }
+        ),
+        "utf-8",
+    )
+    src = ImmoweltSource(cities=["berlin"], cache_path=cache)
+    assert [t.url for t in src.discover(lambda u: pytest.fail("no network"))] == [normal]
+
+
 def test_discover_rebuilds_fresh_cache_when_a_city_is_added(tmp_path: Path) -> None:
     cache = tmp_path / "c.json"
     pages = _sitemaps(["berlin", "dresden"], per=4)

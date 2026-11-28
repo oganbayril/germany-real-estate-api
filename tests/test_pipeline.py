@@ -64,16 +64,31 @@ class LayoutChangedSource(FakeSource):
 
 
 class BlockedAfterProgressSource(FakeSource):
-    """First page succeeds (real listings land), second page is a hard block."""
+    """First page succeeds (real listings land), then two different URLs in a
+    row are blocked -- the IP itself being challenged."""
 
     def discover(self, fetch):  # noqa: ARG002
         yield SearchTask(url="https://example.test/search/ok", city="berlin")
         yield SearchTask(url="https://example.test/search/blocked", city="berlin")
+        yield SearchTask(url="https://example.test/search/blocked-2", city="berlin")
+        yield SearchTask(url="https://example.test/search/never-reached", city="berlin")
+
+
+class OneBlockedUrlSource(FakeSource):
+    """One URL is always captcha'd (like immowelt's /neubau/ pages), the ones
+    around it load fine."""
+
+    def discover(self, fetch):  # noqa: ARG002
+        yield SearchTask(url="https://example.test/search/ok", city="berlin")
+        yield SearchTask(url="https://example.test/search/blocked", city="berlin")
+        yield SearchTask(url="https://example.test/search/ok-2", city="berlin")
 
     def parse_listings(self, html: str, task: SearchTask) -> list[dict]:
-        if "blocked" in task.url:
-            return []
-        return super().parse_listings(html, task)
+        records = super().parse_listings(html, task)
+        if task.url.endswith("ok-2"):
+            for r in records:
+                r["expose_id"] += "-b"
+        return records
 
 
 @pytest.fixture
@@ -169,9 +184,10 @@ def test_block_after_partial_progress_marks_run_partial(
 
     httpx_mock.add_response(url="https://example.test/robots.txt", text="User-agent: *\nAllow: /")
     httpx_mock.add_response(url="https://example.test/search/ok", text="<html>ok</html>")
-    httpx_mock.add_response(
-        url="https://example.test/search/blocked", status_code=403, is_reusable=True
-    )
+    for path in ("blocked", "blocked-2"):
+        httpx_mock.add_response(
+            url=f"https://example.test/search/{path}", status_code=403, is_reusable=True
+        )
 
     pipeline.run_scrape(cities=["berlin"], source=BlockedAfterProgressSource(), settings=settings)
 
@@ -180,6 +196,8 @@ def test_block_after_partial_progress_marks_run_partial(
     assert run.status == "partial"
     assert run.listings_new == 3
     assert "blocked partway through" in run.error
+    assert "blocked-2" in run.error  # gave up on the second blocked URL in a row
+    assert not httpx_mock.get_requests(url="https://example.test/search/never-reached")
     assert session.query(Listing).count() == 3
     assert run.pages_fetched == 1
     assert run.exposes_seen == 3
@@ -199,6 +217,33 @@ def test_block_after_partial_progress_marks_run_partial(
     session.close()
 
 
+def test_a_single_blocked_url_is_skipped_not_fatal(
+    wired_db: sessionmaker[Session],
+    settings: Settings,
+    httpx_mock: HTTPXMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("realestate.scraper.client.time.sleep", lambda *_: None)
+    httpx_mock.add_response(url="https://example.test/robots.txt", text="User-agent: *\nAllow: /")
+    httpx_mock.add_response(url="https://example.test/search/ok", text="<html>ok</html>")
+    httpx_mock.add_response(
+        url="https://example.test/search/blocked", status_code=403, is_reusable=True
+    )
+    httpx_mock.add_response(url="https://example.test/search/ok-2", text="<html>ok</html>")
+
+    pipeline.run_scrape(cities=["berlin"], source=OneBlockedUrlSource(), settings=settings)
+
+    session = wired_db()
+    run = session.query(ScrapeRun).one()
+    assert run.pages_fetched == 2  # carried on past the blocked URL
+    assert run.listings_new == 6
+    # finished, but not cleanly: the skipped URL is reported
+    assert run.status == "partial"
+    assert "/search/blocked" in run.error
+    assert "(skipped)" in run.error
+    session.close()
+
+
 def test_block_report_lists_runs(
     wired_db: sessionmaker[Session],
     settings: Settings,
@@ -211,9 +256,10 @@ def test_block_report_lists_runs(
     monkeypatch.setattr("realestate.scraper.client.time.sleep", lambda *_: None)
     httpx_mock.add_response(url="https://example.test/robots.txt", text="User-agent: *\nAllow: /")
     httpx_mock.add_response(url="https://example.test/search/ok", text="<html>ok</html>")
-    httpx_mock.add_response(
-        url="https://example.test/search/blocked", status_code=403, is_reusable=True
-    )
+    for path in ("blocked", "blocked-2"):
+        httpx_mock.add_response(
+            url=f"https://example.test/search/{path}", status_code=403, is_reusable=True
+        )
     pipeline.run_scrape(cities=["berlin"], source=BlockedAfterProgressSource(), settings=settings)
 
     monkeypatch.setattr("realestate.db.session.session_scope", pipeline.session_scope)

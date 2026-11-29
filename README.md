@@ -15,10 +15,12 @@ plain-language summary, or [MODEL_CARD.md](MODEL_CARD.md) for the technical one.
 
 The scraper collects listings gently (7 search pages per city across 10 cities,
 120-240s between requests, a 2-week URL-discovery cache). Immowelt's DataDome
-bot-protection cut most runs short at faster paces; at this one, every run since
-mid-October has finished without a block. The model retrains automatically once
-enough real data has accumulated, otherwise it serves a bundled 180-row sample
-bootstrap.
+bot-protection cut most runs short at faster paces; at this one, no run since
+mid-October has hit an IP-wide block. (Late-November runs did end early, on
+Immowelt's new-build search pages: those show a captcha to every visitor, so
+they're now skipped, and one blocked page no longer ends a run.) The model
+retrains automatically once enough real data has accumulated, otherwise it
+serves a bundled 180-row sample bootstrap.
 
 ```mermaid
 flowchart LR
@@ -144,11 +146,11 @@ through the same `build_feature_frame`.
 
 The model retrains weekly, so live numbers (row count, hold-out error) are on
 [/model-card](https://germany-real-estate.oganbayril.com/model-card) rather than
-here. As of the 7 November 2026 retrain: ~3,000 listings across 10 cities (the
-five added in late October are offered on the demo page once the model has 150
-of their listings), half of predictions within ~16% of the asking price, or
-~19% from the city alone. Features are thin by design (card-only), so more data
-and richer features are the obvious next gains.
+here. As of the 28 November 2026 retrain: ~3,700 listings across 10 cities, six
+of them on the demo page (each of the five added in late October appears once
+the model has 150 of its listings; Dresden has), half of predictions within ~14%
+of the asking price, or ~17% from the city alone. Features are thin by design
+(card-only), so more data and richer features are the obvious next gains.
 
 ## API
 

@@ -24,7 +24,10 @@ Apartment-for-sale listings from **immowelt.de**, collected by this project's
 scraper from public search-results pages (no detail pages — those are behind a
 bot wall). Fields therefore come from the results cards only.
 
-- **Scope:** Berlin, Hamburg, München, Köln, Leipzig.
+- **Scope:** Berlin, Hamburg, München, Köln, Leipzig (since September 2026);
+  Frankfurt, Stuttgart, Düsseldorf, Dresden, Hannover (since late October).
+  All ten are trained on, but a city appears on the demo only once the model
+  has `RE_MIN_CITY_ROWS` (default 150) of its listings.
 - **Target:** the listed **asking** price, not a transaction price.
 - **Size:** grows with every scrape. The model retrains weekly on everything
   collected so far; the live row count is on
@@ -51,19 +54,20 @@ median % error is what `/predict` returns as `typical_error_pct` (the
 city-only one, below, for requests without location detail). They aren't
 copied here because the model retrains every week and this file would go stale.
 
-A recent snapshot, to show the scale: model `2026-10-12T14-57-02Z`, 1,197 rows
-(957 train / 240 hold-out), hold-out median APE 16.7 %, MAPE 22.3 %,
-R² (log) 0.83, R² (euro) 0.77; city-only median APE 20.1 %. Read: roughly
-**half of predictions land within ~17 %** of the asking price when the
-district or postal code is known, ~20 % from the city alone. The gap between log-R² and euro-R² is the long right
+A recent snapshot, to show the scale: model `2026-12-05T04-32-22Z`, 4,535 rows
+(3,628 train / 907 hold-out), hold-out median APE 14.5 %, MAPE 18.6 %,
+R² (log) 0.88, R² (euro) 0.85; city-only median APE 18.3 %. Read: roughly
+**half of predictions land within ~14.5 %** of the asking price when the
+district or postal code is known, ~18 % from the city alone. (At 1,197 rows
+and 5 cities in October these were 16.7 % and 20.1 %.) The gap between log-R² and euro-R² is the long right
 tail: a few large errors on expensive flats dominate the squared and absolute
 euro metrics.
 
 Hold-out is graded twice: on the listings as scraped, and again as **city-only
 requests** (`holdout_city_only` at `/model`: the same flats with district,
 quarter and postal code removed). The second is what the demo page sends unless
-a district is picked, and it is less precise (20.1 % median APE vs 16.7 % for
-model `2026-10-12T14-57-02Z`). `/predict` returns that city-only figure as
+a district is picked, and it is less precise (18.3 % median APE vs 14.5 % for
+model `2026-12-05T04-32-22Z`). `/predict` returns that city-only figure as
 `typical_error_pct` when a request has no location detail.
 
 Why it's graded separately: every scraped listing has a district and postal
@@ -110,6 +114,21 @@ The full table, the reason for the choice, and whether the type changed are
 saved in the artifact's `metadata.json` (`selection`) and sent in the retrain
 email. `realestate-compare-models` still prints the same candidates on one
 hold-out for a manual look.
+
+Every automatic selection since it went live (7 November - 5 December 2026)
+has kept XGBoost. The 5 December run, on 3,628 training rows (5-fold CV):
+
+| model | median APE (city only) | median APE (located) | MAPE | R² (euro) |
+|---|---|---|---|---|
+| **XGBoost (chosen)** | **19.1 %** | **15.5 %** | **20.8 %** | **0.797** |
+| hist gradient boosting | 19.2 % | 16.5 % | 21.8 % | 0.785 |
+| random forest | 19.7 % | 19.3 % | 25.9 % | 0.714 |
+| linear regression | 27.8 % | 25.3 % | 34.6 % | 0.063 |
+
+On the ranking metric (city-only) the two boosted models are within 0.1
+points, so HistGradientBoosting would need a clear jump to take over; with
+location detail XGBoost's lead is a point. More data has widened the gap to
+random forest and linear regression.
 
 ### History: manual comparisons
 
@@ -171,8 +190,8 @@ Re-run with `realestate-compare-models`.
 
 - **Asking ≠ sold.** It models what sellers list, which runs above achieved
   prices, especially in a soft market.
-- **Small, non-random sample.** About a thousand rows across 5 cities (Berlin
-  alone is roughly half), skewed toward
+- **Small, non-random sample.** About 4,500 rows across 10 cities (Berlin
+  alone is about a third; Stuttgart and Hannover have ~120 each), skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.
 - **Thin features.** No year built, condition, heating type, or amenities — those

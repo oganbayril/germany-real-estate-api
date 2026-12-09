@@ -198,11 +198,14 @@ class ImmoweltSource:
             record = _card_record(card, task.city)
             if record is not None:
                 records.setdefault(record["expose_id"], record)
-        # A few odd cards (no price, a project teaser) are normal; a full page of
-        # cards with nothing usable is the markup changing under the parser.
-        if len(cards) >= _MIN_CARDS_FOR_LAYOUT_CHECK and not records:
+        # A few odd cards (no price) are normal; a full page of listing cards
+        # with nothing usable is the markup changing under the parser. New-build
+        # project teasers (/projekte/expose/...) are skipped on purpose and don't
+        # count: a niche search can be nothing but units of one project.
+        listing_cards = [card for card in cards if not _is_project_card(card)]
+        if len(listing_cards) >= _MIN_CARDS_FOR_LAYOUT_CHECK and not records:
             raise LayoutChanged(
-                f"{len(cards)} listing cards on {task.url} but none parsed -- "
+                f"{len(listing_cards)} listing cards on {task.url} but none parsed -- "
                 "immowelt's card markup has probably changed"
             )
         return list(records.values())
@@ -250,6 +253,13 @@ def _card_record(card: LexborNode, city: str) -> Record | None:
             "keyfacts": keyfacts,
         },
     }
+
+
+def _is_project_card(card: LexborNode) -> bool:
+    """A unit of a new-build project: links to /projekte/expose/<project id>,
+    shared by every unit of the project, so it has no listing id of its own."""
+    link = card.css_first("a[href*='/expose/']")
+    return link is not None and "/projekte/" in (link.attributes.get("href") or "")
 
 
 def _tid_text(node: LexborNode, testid: str) -> str | None:

@@ -18,7 +18,9 @@ The scraper collects listings gently (7 search pages per city across 10 cities,
 bot-protection cut most runs short at faster paces; at this one, no run since
 mid-October has hit an IP-wide block. (Late-November runs did end early, on
 Immowelt's new-build search pages: those show a captcha to every visitor, so
-they're now skipped, and one blocked page no longer ends a run.) The model
+they're now skipped, and one blocked page no longer ends a run. Two early
+December runs stopped on niche searches that listed only units of one new-build
+project; the layout-change check no longer counts those.) The model
 retrains automatically once enough real data has accumulated, otherwise it
 serves a bundled 180-row sample bootstrap.
 
@@ -146,10 +148,12 @@ through the same `build_feature_frame`.
 
 The model retrains weekly, so live numbers (row count, hold-out error) are on
 [/model-card](https://germany-real-estate.oganbayril.com/model-card) rather than
-here. As of the 28 November 2026 retrain: ~3,700 listings across 10 cities, six
-of them on the demo page (each of the five added in late October appears once
-the model has 150 of its listings; Dresden has), half of predictions within ~14%
-of the asking price, or ~17% from the city alone. Features are thin by design
+here. As of the 5 December 2026 retrain: ~4,500 listings across 10 cities,
+eight of them on the demo page (each of the five added in late October appears
+once the model has 150 of its listings; Dresden, Frankfurt and Düsseldorf have,
+Stuttgart and Hannover haven't yet), half of predictions within ~14.5% of the
+asking price, or ~18% from the city alone. XGBoost has won every weekly
+comparison so far, with HistGradientBoosting close behind. Features are thin by design
 (card-only), so more data and richer features are the obvious next gains.
 
 ## API

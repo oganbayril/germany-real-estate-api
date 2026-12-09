@@ -230,3 +230,18 @@ def test_unparseable_cards_raise_layout_changed(source: ImmoweltSource) -> None:
         source.parse_listings(card * 5, SearchTask(url="u", city="berlin"))
     # a couple of odd cards on their own are normal, not a layout change
     assert source.parse_listings(card * 2, SearchTask(url="u", city="berlin")) == []
+
+
+def test_page_of_project_units_is_not_a_layout_change(source: ImmoweltSource) -> None:
+    # Nov/Dec 2026: niche searches (e.g. Hannover-Bemerode, ground floor) came
+    # back as nothing but units of one new-build project, all linking to the
+    # same /projekte/expose/ page. Skipped, and not a reason to stop the run.
+    card = (
+        '<div data-testid="serp-core-classified-card-testid">'
+        '<a href="https://www.immowelt.de/projekte/expose/26p2v7m13ay3">x</a>'
+        '<div data-testid="cardmfe-price-testid" aria-label="684000 €">684.000 €</div>'
+        '<div data-testid="cardmfe-description-box-text-test-id">'
+        "<div>Wohnung zum Kauf - Neubau</div><div>4 Zimmer · 126,7 m² · 3 Geschosse</div>"
+        "</div></div>"
+    )
+    assert source.parse_listings(card * 5, SearchTask(url="u", city="hannover")) == []

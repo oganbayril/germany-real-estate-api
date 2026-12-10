@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
 from collections.abc import Iterator
 from html.parser import HTMLParser
@@ -192,6 +193,34 @@ def test_favicon_is_linked_and_served(client: TestClient) -> None:
     assert resp.headers["content-type"] == "image/svg+xml"
     assert ElementTree.fromstring(resp.content).tag == "{http://www.w3.org/2000/svg}svg"
     assert client.head(href).status_code == 200
+
+
+_FONT_URL = re.compile(r"url\((/fonts/[^)]+)\)")
+
+
+def test_pages_self_host_their_fonts(client: TestClient) -> None:
+    # Every @font-face on both pages points at a font this app serves itself,
+    # with the exact type (Caddy sends nosniff); no third-party font hosts.
+    for page in ("/", "/model-card"):
+        html = client.get(page).text
+        urls = set(_FONT_URL.findall(html))
+        assert urls, page
+        assert "fonts.googleapis" not in html and "fonts.gstatic" not in html
+        for url in urls:
+            resp = client.get(url)
+            assert resp.status_code == 200, url
+            assert resp.headers["content-type"] == "font/woff2"
+            assert resp.content[:4] == b"wOF2"
+    for licence in ("/fonts/OFL-Fraunces.txt", "/fonts/OFL-Inter.txt"):
+        resp = client.get(licence)
+        assert resp.status_code == 200
+        assert "SIL Open Font License" in resp.text
+
+
+def test_font_route_serves_only_bundled_files(client: TestClient) -> None:
+    assert client.get("/fonts/nope.woff2").status_code == 404
+    assert client.get("/fonts/..%2Fmain.py").status_code == 404
+    assert client.head("/fonts/inter-latin-wght-normal.woff2").status_code == 200
 
 
 def test_model_card_page(client: TestClient) -> None:

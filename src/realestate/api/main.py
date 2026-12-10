@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Annotated
 
 import numpy as np
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -116,6 +116,23 @@ def og_image() -> FileResponse:
     return FileResponse(
         _STATIC / "og-image.png", media_type="image/png", headers=_STATIC_ASSET_CACHE
     )
+
+
+# Self-hosted Fraunces and Inter (SIL OFL 1.1, licence texts served alongside),
+# so the pages make no third-party requests. Only files actually in
+# static/fonts are served; anything else is a 404.
+_FONT_TYPES = {".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
+_FONTS = {p.name: p for p in (_STATIC / "fonts").iterdir() if p.suffix in _FONT_TYPES}
+
+
+@app.api_route(
+    "/fonts/{name}", methods=["GET", "HEAD"], response_class=FileResponse, include_in_schema=False
+)
+def font(name: str) -> FileResponse:
+    path = _FONTS.get(name)
+    if path is None:
+        raise HTTPException(status_code=404)
+    return FileResponse(path, media_type=_FONT_TYPES[path.suffix], headers=_STATIC_ASSET_CACHE)
 
 
 # HEAD too: uptime monitors (e.g. UptimeRobot) check with HEAD by default, and a

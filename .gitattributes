@@ -6,3 +6,4 @@
 *.jpg binary
 *.joblib binary
 *.sqlite binary
+*.woff2 binary

@@ -42,12 +42,13 @@ main {
   display: grid; grid-template-columns: 1fr 470px; column-gap: 40px; align-items: center;
 }
 .theme-toggle, footer, #error { display: none !important; }
+* { transition: none !important; }
 #og-left > .card:last-child, main > .card { margin-bottom: 0; }
 .price { white-space: nowrap; }
 h1 { text-wrap: balance; }
 """
 
-# Grow title and price together, keeping the page's 1.5rem : 2rem ratio, to
+# Grow title and price together, keeping the page's 2.1rem : 2.75rem ratio, to
 # the largest size where the price fits its card, the title takes at most two
 # lines and the left column fits the frame.
 FIT_JS = """
@@ -69,10 +70,13 @@ FIT_JS = """
     price.scrollWidth <= price.clientWidth &&
     h1.offsetHeight <= 3.2 * parseFloat(getComputedStyle(h1).fontSize) &&
     left.offsetHeight <= room;
-  let k = 4;
-  const apply = () => { h1.style.fontSize = 24 * k + 'px'; price.style.fontSize = 32 * k + 'px'; };
+  let k = 3;
+  const apply = () => {
+    h1.style.fontSize = 33.6 * k + 'px';
+    price.style.fontSize = 44 * k + 'px';
+  };
   for (apply(); !fits() && k > 1; k -= 0.02) apply();
-  return { title_px: Math.round(24 * k), price_px: Math.round(32 * k) };
+  return { title_px: Math.round(33.6 * k), price_px: Math.round(44 * k) };
 }
 """
 
@@ -99,6 +103,9 @@ def main() -> None:
         page.fill("#rooms", "3")
         page.click("#go")
         page.wait_for_selector("#result.show", timeout=15_000)
+        # The pointer would otherwise leave the button in its hover colour.
+        page.mouse.move(0, 0)
+        page.evaluate("document.fonts.ready")
 
         print("price:   ", page.inner_text("#price"))
         print("per m²:  ", page.inner_text("#priceSub"))

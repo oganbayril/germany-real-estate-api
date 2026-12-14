@@ -126,12 +126,17 @@ the prediction API run identical feature code. It produces a fixed column
 contract (`FEATURE_COLUMNS`): numeric (`living_area_sqm`, `rooms`, `floor`,
 `area_per_room`, `energy_class_ordinal`), missing-value flags, and category-dtype
 columns (`city`, `district`, `postal_prefix`). Target is `price_log = ln(price)`;
-`target_to_price` inverts it. ## Model
+`target_to_price` inverts it.
+
+## Model
 
 `realestate-train` loads listings (or `--from-sample`), cleans, builds features,
-and fits an sklearn `Pipeline`: `OrdinalEncoder` on the categorical location
-columns (ordinal, not one-hot — cardinality is high and tree models split ordinal
-codes fine) → a regressor on `price_log`. The regressor is chosen each run from
+and fits an sklearn `Pipeline` → a regressor on `price_log`. XGBoost reads the
+location columns as categories (it splits on sets of districts directly) and
+learns log price per m², with size multiplied back in; the other candidates get
+ordinal-encoded location codes. In December 2026 that change cut XGBoost's error
+on listings with a district or postcode from ~15% to ~13% (see
+[MODEL_CARD.md](MODEL_CARD.md#location-handling-december-2026)). The regressor is chosen each run from
 the candidates in `model/candidates.py` (XGBoost, HistGradientBoosting, random
 forest, linear regression) by cross-validation on the training split, ranked by
 city-only error, keeping the live type unless another wins by a clear margin —

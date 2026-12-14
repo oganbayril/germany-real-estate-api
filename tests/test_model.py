@@ -337,6 +337,66 @@ def test_metrics_grade_city_only_requests(located_listings: pd.DataFrame) -> Non
     assert metrics["holdout_city_only"]["median_ape_pct"] < 20
 
 
+# -- how location reaches the model -----------------------------------
+def test_xgboost_reads_location_as_categories_and_learns_rate_per_sqm() -> None:
+    from realestate.model.candidates import CategoryCaster, PerSqmRegressor
+
+    pipe = build_pipeline("xgboost")
+    assert isinstance(pipe.named_steps["pre"], CategoryCaster)
+    assert isinstance(pipe.named_steps["model"], PerSqmRegressor)
+    assert pipe.named_steps["model"].estimator.get_params()["enable_categorical"]
+    # the other candidates keep ordinal codes and the plain log-price target
+    hgb = build_pipeline("hist_gradient_boosting")
+    assert not isinstance(hgb.named_steps["pre"], CategoryCaster)
+    assert not isinstance(hgb.named_steps["model"], PerSqmRegressor)
+
+
+def test_category_caster_maps_unseen_and_missing_to_missing() -> None:
+    from realestate.model.candidates import CategoryCaster
+
+    train = pd.DataFrame({"district": pd.Categorical(["Mitte", "Pankow", None])})
+    caster = CategoryCaster(["district"]).fit(train)
+    out = caster.transform(pd.DataFrame({"district": pd.Categorical(["Pankow", "Nowhere", None])}))[
+        "district"
+    ]
+    assert list(out.cat.categories) == ["Mitte", "Pankow"]
+    assert out.iloc[0] == "Pankow"
+    assert out.iloc[1:].isna().all()
+
+
+def test_per_sqm_regressor_scales_price_with_area() -> None:
+    from sklearn.dummy import DummyRegressor
+
+    from realestate.model.candidates import PerSqmRegressor
+
+    x = pd.DataFrame({"living_area_sqm": [50.0, 100.0, 80.0]})
+    rate = 5000.0
+    y = np.log(rate * x["living_area_sqm"].to_numpy())
+    model = PerSqmRegressor(DummyRegressor()).fit(x, y)  # learns one constant rate
+    prices = np.exp(model.predict(pd.DataFrame({"living_area_sqm": [40.0, 120.0]})))
+    assert prices == pytest.approx([rate * 40, rate * 120])
+
+
+def test_xgboost_metadata_records_location_handling(synthetic_listings: pd.DataFrame) -> None:
+    meta = train_model(synthetic_listings, seed=0).metadata
+    assert meta["native_categories"] is True
+    assert meta["per_sqm_target"] is True
+    assert meta["model_params"]["n_estimators"] > 0  # the XGBoost params, unwrapped
+
+
+def test_older_ordinal_artifacts_still_serve(synthetic_listings: pd.DataFrame) -> None:
+    # The live model before Dec 2026 was an ordinal-code pipeline; a deploy must
+    # keep serving it until the next retrain replaces it.
+    from dataclasses import replace
+
+    old = replace(CANDIDATES["xgboost"], native_categories=False, per_sqm=False)
+    feats = _features(synthetic_listings)
+    y = np.log(synthetic_listings["price_eur"].to_numpy())
+    registry.save(old.build().fit(feats, y), metrics={}, metadata={"model_type": "xgboost"})
+    out = PricePredictor.load().predict_one({"city": "berlin", "living_area_sqm": 80.0})
+    assert 100_000 < out.price_eur < 2_000_000
+
+
 def _features(df: pd.DataFrame) -> pd.DataFrame:
     from realestate.data.features import FEATURE_COLUMNS, build_feature_frame
 

@@ -8,8 +8,11 @@ price in euros**. Served at `POST /predict` on
 
 - **Type:** a regressor on `ln(price)`, chosen automatically at each weekly
   retrain from four model types (see [Model selection](#model-selection)) and
-  wrapped in an sklearn `Pipeline` with an `OrdinalEncoder` for the categorical
-  location columns. Predictions are exponentiated back to euros. The live type
+  wrapped in an sklearn `Pipeline`. XGBoost takes the location columns as
+  categories and learns ln(price per m²), with size multiplied back in; the
+  other candidates get ordinal-encoded location codes and learn ln(price) (see
+  [Location handling](#location-handling-december-2026)). Predictions are
+  exponentiated back to euros. The live type
   is `model_label` in [/model](https://germany-real-estate.oganbayril.com/model);
   until the first automatic selection it was always XGBoost.
 - **Inputs:** `city`, `living_area_sqm` (required); `rooms`, `floor`,
@@ -91,9 +94,10 @@ location columns (`postal_prefix`, `district`, `quarter`).
 
 The candidates live in `src/realestate/model/candidates.py`: XGBoost,
 `HistGradientBoostingRegressor`, a random forest, and linear regression as a
-floor. Each is built the same way as production -- ordinal-encoded categoricals
-with unknown and missing both mapped to NaN, the same location-dropout copies --
-so only the estimator varies. (The tree models handle NaN natively; linear
+floor. Each gets the same location-dropout copies, with unknown and missing
+location values both mapped to NaN. They differ in how location reaches the
+estimator: XGBoost as categories with a per-m² target, the rest as ordinal
+codes (see [Location handling](#location-handling-december-2026)). (The tree models handle NaN natively; linear
 regression imputes.)
 
 Each Saturday `realestate-train`:
@@ -129,6 +133,44 @@ On the ranking metric (city-only) the two boosted models are within 0.1
 points, so HistGradientBoosting would need a clear jump to take over; with
 location detail XGBoost's lead is a point. More data has widened the gap to
 random forest and linear regression.
+
+### Location handling (December 2026)
+
+Until December every candidate saw district, quarter and postal prefix as
+ordinal codes: each value an arbitrary integer, so the trees had to carve
+neighbourhoods out of code ranges. Experiments on a copy of the live data
+(5,161 listings), averaged over three splits -- the production hold-out plus
+5-fold CV on two other seeds:
+
+| XGBoost variant | median APE (located) | median APE (city only) | MAPE |
+|---|---|---|---|
+| ordinal codes (live until Dec 2026) | 15.2 % | 18.6 % | 19.9 % |
+| ordinal codes, tuned (40 random settings) | 14.8 % | 18.7 % | 19.6 % |
+| location as categories | 13.5 % | 18.3 % | 18.8 % |
+| **categories + per-m² target (now live)** | **12.9 %** | **18.5 %** | **17.9 %** |
+| categories + per-m² + tuned | 12.8 % | 18.4 % | 17.8 % |
+| CatBoost (own categorical handling) | ~15.5 % | ~18.9 % | ~20.9 % |
+| smoothed target encoding of location | 14.9-15.2 % | 18.7-18.9 % | ~20 % |
+
+- **Categories** (`enable_categorical`) let a split group districts directly;
+  the biggest single gain. `CategoryCaster` fixes the categories at fit time,
+  so an unseen value is missing -- the same fallback as before.
+- **Per-m² target** (`PerSqmRegressor`): location mostly sets the rate per
+  m², size multiplies it in. The pipeline still returns ln(price), so metrics,
+  the registry and the API are unchanged.
+- **Tuning** looked ~0.5 points better on the split it was tuned on and gave
+  ~0.1 on fresh splits -- mostly selection luck, so the parameters stay as
+  they were.
+- **CatBoost** matched the old model at ~60x the fit time (2 min vs 2 s); not
+  added. LightGBM wasn't tried: `HistGradientBoostingRegressor` is sklearn's
+  implementation of the same algorithm and is already a candidate.
+- **City-only error doesn't move** in any variant: with only city, size and
+  rooms, ~18 % is what the card data supports. Getting below it needs more
+  listing detail, not a different model.
+
+Because selection ranks on city-only error and keeps the live type unless
+beaten by a point, this was an upgrade of the XGBoost candidate rather than a
+new one; selection on its own would never have switched to it.
 
 ### History: manual comparisons
 

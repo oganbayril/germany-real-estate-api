@@ -68,6 +68,10 @@ LOCATION_DROPOUT: list[list[str]] = [
 ]
 
 
+# Fewest district-carrying hold-out rows worth publishing an error figure for.
+MIN_DISTRICT_ONLY_ROWS = 50
+
+
 def build_pipeline(model_type: str = DEFAULT_MODEL) -> Pipeline:
     return CANDIDATES[model_type].build()
 
@@ -233,6 +237,14 @@ def train_model(
     city_only = _blank(x_te, LOCATION_DROPOUT[-1])
     city_only_metrics = _metrics(y_te, holdout_pipe.predict(city_only))
 
+    # District picked but no quarter or postal code: graded only on listings that
+    # name a district (most name just a quarter), and much closer to city-only.
+    has_district = x_te["district"].notna().to_numpy()
+    district_only_metrics = None
+    if has_district.sum() >= MIN_DISTRICT_ONLY_ROWS:
+        district_only = _blank(x_te[has_district], ["postal_prefix", "quarter"])
+        district_only_metrics = _metrics(y_te[has_district], holdout_pipe.predict(district_only))
+
     # the deployed artifact is refit on every row
     final_pipe = _fit(x, y, chosen)
 
@@ -270,6 +282,8 @@ def train_model(
         "holdout": holdout_metrics,
         "holdout_city_only": city_only_metrics,
     }
+    if district_only_metrics is not None:
+        metrics["holdout_district_only"] = district_only_metrics
     return TrainResult(final_pipe, metrics, metadata)
 
 
@@ -372,10 +386,12 @@ def _print_report(result: TrainResult, saved_to: str) -> None:
     print("candidates (CV median abs. % error on the training split):")
     print(_selection_table(selection))
     print(selection["reason"])
-    for split in ("cv", "holdout", "holdout_city_only"):
-        m = result.metrics[split]
+    for split in ("cv", "holdout", "holdout_district_only", "holdout_city_only"):
+        m = result.metrics.get(split)
+        if m is None:
+            continue
         print(
-            f"{split:>17}  n={m['n']:<5} "
+            f"{split:>21}  n={m['n']:<5} "
             f"MAE EUR {m['mae_eur']:>10,.0f}  "
             f"median APE {m['median_ape_pct']:>5.1f}%  "
             f"MAPE {m['mape_pct']:>5.1f}%  "

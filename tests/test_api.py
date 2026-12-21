@@ -271,9 +271,28 @@ def test_typical_error_reflects_how_much_location_was_given(client: TestClient) 
     metrics = api_main.app.state.predictor.metrics
     base = {"city": "berlin", "living_area_sqm": 70, "rooms": 3}
     city_only = client.post("/predict", json=base).json()
-    located = client.post("/predict", json={**base, "district": "Pankow"}).json()
+    district = client.post("/predict", json={**base, "district": "Pankow"}).json()
+    located = client.post(
+        "/predict", json={**base, "district": "Pankow", "quarter": "Prenzlauer Berg"}
+    ).json()
+    assert district["typical_error_pct"] == metrics["holdout_district_only"]["median_ape_pct"]
     assert city_only["typical_error_pct"] == metrics["holdout_city_only"]["median_ape_pct"]
     assert located["typical_error_pct"] == metrics["holdout"]["median_ape_pct"]
+
+
+def test_district_only_quotes_city_error_when_the_model_lacks_its_grade() -> None:
+    # models trained before 2026-12-21, or with too few district listings
+    metrics = {"holdout": {"median_ape_pct": 12.5}, "holdout_city_only": {"median_ape_pct": 18.9}}
+    base = {"city": "berlin", "living_area_sqm": 70}
+
+    def grade(**location: str) -> float:
+        body = api_main.PredictRequest(**base, **location)
+        return api_main._grade_for(body, metrics)["median_ape_pct"]
+
+    assert grade(district="Pankow") == 18.9
+    assert grade(quarter="Prenzlauer Berg") == 12.5
+    assert grade(postal_code="10405") == 12.5
+    assert grade() == 18.9
 
 
 def test_predict_validation_error(client: TestClient) -> None:

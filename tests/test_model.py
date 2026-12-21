@@ -89,7 +89,13 @@ def _tmp_model_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_train_model_reports_reasonable_metrics(synthetic_listings: pd.DataFrame) -> None:
     result = train_model(synthetic_listings, seed=0)
 
-    assert set(result.metrics) == {"cv", "cv_city_only", "holdout", "holdout_city_only"}
+    assert set(result.metrics) == {
+        "cv",
+        "cv_city_only",
+        "holdout",
+        "holdout_city_only",
+        "holdout_district_only",
+    }
     holdout = result.metrics["holdout"]
     # the synthetic signal is strong -> the model should be well within 25% MAPE
     assert holdout["mape_pct"] < 25
@@ -257,7 +263,13 @@ def test_train_model_chooses_between_all_candidates(synthetic_listings: pd.DataF
     assert meta["model_label"] == CANDIDATES[meta["model_type"]].label
     # the price is a non-linear city x area interaction: a tree model must win
     assert meta["model_type"] != "linear_regression"
-    assert set(result.metrics) == {"cv", "cv_city_only", "holdout", "holdout_city_only"}
+    assert set(result.metrics) == {
+        "cv",
+        "cv_city_only",
+        "holdout",
+        "holdout_city_only",
+        "holdout_district_only",
+    }
     assert sum(meta["city_rows"].values()) == meta["n_rows_total"]
 
 
@@ -335,6 +347,14 @@ def test_metrics_grade_city_only_requests(located_listings: pd.DataFrame) -> Non
     metrics = train_model(located_listings, seed=0).metrics
     assert metrics["holdout_city_only"]["n"] == metrics["holdout"]["n"]
     assert metrics["holdout_city_only"]["median_ape_pct"] < 20
+
+
+def test_no_district_only_grade_from_a_handful_of_listings(
+    synthetic_listings: pd.DataFrame,
+) -> None:
+    df = synthetic_listings.assign(district=None)
+    df.loc[df.index[:40], "district"] = "A"  # ~8 of them land in the hold-out
+    assert "holdout_district_only" not in train_model(df, seed=0).metrics
 
 
 # -- how location reaches the model -----------------------------------

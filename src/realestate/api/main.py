@@ -147,16 +147,26 @@ def health() -> HealthResponse:
     )
 
 
+def _grade_for(body: PredictRequest, metrics: dict) -> dict:
+    """The hold-out grade matching how much location the request gives.
+
+    A district alone says little more than the city, so a model without that
+    grade (older, or too few such listings) quotes the city-only one.
+    """
+    located = metrics.get("holdout") or {}
+    if body.postal_code or body.quarter:
+        return located
+    city_only = metrics.get("holdout_city_only") or located
+    if body.district:
+        return metrics.get("holdout_district_only") or city_only
+    return city_only
+
+
 @app.post("/predict", response_model=PredictResponse)
 @limiter.limit("30/minute")
 def predict(request: Request, body: PredictRequest, predictor: PredictorDep) -> PredictResponse:
     result = predictor.predict_one(body.model_dump(exclude_none=True))
-    # A request with no location detail is graded separately (it's what the demo
-    # page sends by default, and it is less precise); older models lack that grade.
-    city_only = not (body.postal_code or body.district or body.quarter)
-    metrics = predictor.metrics
-    grade = metrics.get("holdout_city_only") if city_only else None
-    grade = grade or metrics.get("holdout", {})
+    grade = _grade_for(body, predictor.metrics)
     return PredictResponse(
         predicted_price_eur=result.price_eur,
         predicted_price_per_sqm_eur=result.price_per_sqm_eur,

@@ -29,8 +29,8 @@ bot wall). Fields therefore come from the results cards only.
 
 - **Scope:** Berlin, Hamburg, München, Köln, Leipzig (since September 2026);
   Frankfurt, Stuttgart, Düsseldorf, Dresden, Hannover (since late October).
-  All ten are trained on, but a city appears on the demo only once the model
-  has `RE_MIN_CITY_ROWS` (default 150) of its listings.
+  A city appears on the demo only once the model has `RE_MIN_CITY_ROWS`
+  (default 150) of its listings; since 19 December 2026 all ten do.
 - **Target:** the listed **asking** price, not a transaction price.
 - **Size:** grows with every scrape. The model retrains weekly on everything
   collected so far; the live row count is on
@@ -57,11 +57,11 @@ median % error is what `/predict` returns as `typical_error_pct` (the
 city-only one, below, for requests without location detail). They aren't
 copied here because the model retrains every week and this file would go stale.
 
-A recent snapshot, to show the scale: model `2026-12-05T04-32-22Z`, 4,535 rows
-(3,628 train / 907 hold-out), hold-out median APE 14.5 %, MAPE 18.6 %,
-R² (log) 0.88, R² (euro) 0.85; city-only median APE 18.3 %. Read: roughly
-**half of predictions land within ~14.5 %** of the asking price when the
-district or postal code is known, ~18 % from the city alone. (At 1,197 rows
+A recent snapshot, to show the scale: model `2026-12-19T04-37-30Z`, 5,986 rows
+(4,788 train / 1,198 hold-out), hold-out median APE 12.5 %, MAPE 18.1 %,
+R² (log) 0.89, R² (euro) 0.84; city-only median APE 18.9 %. Read: roughly
+**half of predictions land within ~12.5 %** of the asking price when the
+quarter or postal code is known, ~19 % from the city alone. (At 1,197 rows
 and 5 cities in October these were 16.7 % and 20.1 %.) The gap between log-R² and euro-R² is the long right
 tail: a few large errors on expensive flats dominate the squared and absolute
 euro metrics.
@@ -69,12 +69,12 @@ euro metrics.
 Hold-out is graded twice: on the listings as scraped, and again as **city-only
 requests** (`holdout_city_only` at `/model`: the same flats with district,
 quarter and postal code removed). The second is what the demo page sends unless
-a district is picked, and it is less precise (18.3 % median APE vs 14.5 % for
-model `2026-12-05T04-32-22Z`). `/predict` returns that city-only figure as
+a district or quarter is picked, and it is less precise (18.9 % median APE vs
+12.5 % for model `2026-12-19T04-37-30Z`). `/predict` returns that city-only figure as
 `typical_error_pct` when a request has no location detail.
 
-Why it's graded separately: every scraped listing has a district and postal
-code, so a model fit on them alone never sees a request without them. Up to
+Why it's graded separately: every scraped listing has a postal code and nearly
+all a quarter (only ~18 % name a district), so a model fit on them alone never sees a request without them. Up to
 `2026-10-10T04-03-47Z` that is exactly what happened: given only a city, the
 model fell back to roughly one price everywhere (about 3,500-4,400 EUR/m2 for
 a 70 m2 flat in München and Leipzig alike) and a city-only hold-out median APE
@@ -85,8 +85,24 @@ it does know. Cost: hold-out error on fully located listings rose from ~16 % to
 ~17.5 %, and differences between districts within a city come out flatter than
 the raw data shows.
 
-Feature importance is led by `rooms`, `city`, and `living_area_sqm`, then the
-location columns (`postal_prefix`, `district`, `quarter`).
+### How good is that?
+
+Checked on 21 December 2026 by refitting the live setup on 6,428 listings
+(5-fold CV unless noted):
+
+| test | median APE (located) | median APE (city only) |
+|---|---|---|
+| random folds, as in the weekly report | 13.0-13.2 % | 18.6 % |
+| no listing from the same building in training | 13.3 % | 18.6 % |
+| trained on the oldest 80 %, tested on the newest 20 % | 14.9 % | 19.4 % |
+| no model: postcode's median price per m² x area | 18.2 % | - |
+
+- About 40 % of located estimates land within 10 %, and 67 % within 20 %.
+- Near-duplicate listings aren't what makes the score. The newest-20 % test is
+  the closest to real use, so ~15 % is the cautious figure to quote.
+- **A district without a quarter is only slightly better than the city alone:**
+  ~16.5 %, against ~13 % with a quarter. `/predict` returns the located figure
+  for both, so it is too optimistic for district-only requests.
 
 ## Model selection
 
@@ -119,20 +135,20 @@ saved in the artifact's `metadata.json` (`selection`) and sent in the retrain
 email. `realestate-compare-models` still prints the same candidates on one
 hold-out for a manual look.
 
-Every automatic selection since it went live (7 November - 5 December 2026)
-has kept XGBoost. The 5 December run, on 3,628 training rows (5-fold CV):
+Every automatic selection since it went live (7 November - 19 December 2026)
+has kept XGBoost. The 19 December run, on 4,788 training rows (5-fold CV), the
+first with XGBoost's [new location handling](#location-handling-december-2026):
 
 | model | median APE (city only) | median APE (located) | MAPE | R² (euro) |
 |---|---|---|---|---|
-| **XGBoost (chosen)** | **19.1 %** | **15.5 %** | **20.8 %** | **0.797** |
-| hist gradient boosting | 19.2 % | 16.5 % | 21.8 % | 0.785 |
-| random forest | 19.7 % | 19.3 % | 25.9 % | 0.714 |
-| linear regression | 27.8 % | 25.3 % | 34.6 % | 0.063 |
+| **XGBoost (chosen)** | **18.5 %** | **13.6 %** | **18.6 %** | **0.845** |
+| hist gradient boosting | 19.3 % | 16.6 % | 22.0 % | 0.811 |
+| random forest | 19.5 % | 18.6 % | 25.3 % | 0.753 |
+| linear regression | 29.0 % | 25.6 % | 34.8 % | -0.611 |
 
-On the ranking metric (city-only) the two boosted models are within 0.1
-points, so HistGradientBoosting would need a clear jump to take over; with
-location detail XGBoost's lead is a point. More data has widened the gap to
-random forest and linear regression.
+XGBoost leads by 0.8 points on the ranking metric (city-only) and by 3 with
+location detail. Part of that is the location handling, which the other
+candidates don't have, so this isn't a like-for-like test of the algorithms.
 
 ### Location handling (December 2026)
 
@@ -149,8 +165,10 @@ neighbourhoods out of code ranges. Experiments on a copy of the live data
 | location as categories | 13.5 % | 18.3 % | 18.8 % |
 | **categories + per-m² target (now live)** | **12.9 %** | **18.5 %** | **17.9 %** |
 | categories + per-m² + tuned | 12.8 % | 18.4 % | 17.8 % |
-| CatBoost (own categorical handling) | ~15.5 % | ~18.9 % | ~20.9 % |
-| smoothed target encoding of location | 14.9-15.2 % | 18.7-18.9 % | ~20 % |
+| CatBoost (own categorical handling) | 15.2 % | 19.0 % | 20.1 % |
+| CatBoost + per-m² target | 14.7 % | 18.6 % | 19.6 % |
+| target encoding of location | 13.7 % | 18.4 % | 18.9 % |
+| target encoding + per-m² target | 13.0 % | 18.5 % | 18.0 % |
 
 - **Categories** (`enable_categorical`) let a split group districts directly;
   the biggest single gain. `CategoryCaster` fixes the categories at fit time,
@@ -161,9 +179,13 @@ neighbourhoods out of code ranges. Experiments on a copy of the live data
 - **Tuning** looked ~0.5 points better on the split it was tuned on and gave
   ~0.1 on fresh splits -- mostly selection luck, so the parameters stay as
   they were.
-- **CatBoost** matched the old model at ~60x the fit time (2 min vs 2 s); not
-  added. LightGBM wasn't tried: `HistGradientBoostingRegressor` is sklearn's
-  implementation of the same algorithm and is already a candidate.
+- **CatBoost** was no better than the old model on its own, and with the same
+  per-m² target still 1.8 points behind on located listings, at ~30x the fit
+  time (~30 s vs ~1 s); not added.
+- **Target encoding** with the per-m² target ties with categories; categories
+  need less code.
+- **LightGBM** wasn't tried: `HistGradientBoostingRegressor` is sklearn's
+  histogram-based boosting, modelled on LightGBM, and is already a candidate.
 - **City-only error doesn't move** in any variant: with only city, size and
   rooms, ~18 % is what the card data supports. Getting below it needs more
   listing detail, not a different model.
@@ -232,8 +254,8 @@ Re-run with `realestate-compare-models`.
 
 - **Asking ≠ sold.** It models what sellers list, which runs above achieved
   prices, especially in a soft market.
-- **Small, non-random sample.** About 4,500 rows across 10 cities (Berlin
-  alone is about a third; Stuttgart and Hannover have ~120 each), skewed toward
+- **Small, non-random sample.** About 6,000 rows across 10 cities (Berlin
+  alone is over a quarter; Stuttgart and Hannover have ~200 each), skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.
 - **Thin features.** No year built, condition, heating type, or amenities — those

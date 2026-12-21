@@ -9,7 +9,7 @@ other services already on the box.
    internet  ──TLS──►  Caddy (:443)  ──►  uvicorn (127.0.0.1:8000)
                          │                      │
               realestate-scrape.timer  ───►  Postgres (localhost)
-              (Mon/Thu, gentle: 5 urls/city,  │      ▲
+              (Mon/Thu, gentle: 7 urls/city,  │      ▲
                120-240s delay, 14d URL cache)  │      │
               realestate-train.timer  ─────────┘      │
               (Sat, retrains → restarts API)           │
@@ -109,8 +109,8 @@ systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_RO
   (catches up a missed run on next boot/enable). Deliberately gentle:
   `RE_SCRAPE_MAX_SEARCH_URLS_PER_CITY=7`, `RE_SCRAPE_DELAY_MIN_S=120` /
   `_MAX_S=240`, and the sitemap-derived URL pool is cached for
-  `RE_SCRAPE_DISCOVERY_CACHE_DAYS` (14) so a routine run is up to ~25 real
-  requests, skipping the sitemap walk entirely. Delay history: 25-45s
+  `RE_SCRAPE_DISCOVERY_CACHE_DAYS` (14) so a routine run is ~70 real
+  requests (3-4 hours), skipping the sitemap walk entirely. Delay history: 25-45s
   (through 2026-09-17, cut off after 0-7 pages most runs) → 45-90s
   (2026-10-03, up to 12 pages on 2 of 3 runs, still one full block) →
   120-240s (2026-10-12), each step a single-variable test to see whether a
@@ -139,7 +139,11 @@ systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_RO
   the pace: the URL pool rebuilt that day had picked up `/neubau/` (new-build)
   searches, which immowelt captchas for every visitor, and one blocked URL
   ended the run. Those URLs are now skipped, and a run only stops after two
-  different URLs in a row are blocked.
+  different URLs in a row are blocked. Runs #31 and #33 (2026-11-30, 12-07)
+  ended `failed` on a false alarm: a niche search listed only units of one
+  new-build project, which tripped the layout-change check. Those cards no
+  longer count towards it. Run #34 (2026-12-10) stays `running` forever: an
+  unattended systemd upgrade killed it, and the timer started #35 in its place.
 - **Retrain** — VPS, `Sat 04:00`. It first cross-validates every model type in
   `RE_TRAIN_CANDIDATES` and keeps the live type unless another is at least
   `RE_TRAIN_SWITCH_MARGIN_PTS` better city-only (MODEL_CARD.md, "Model

@@ -267,20 +267,31 @@ def test_predict_happy_path(client: TestClient) -> None:
     assert body["typical_error_pct"] is not None
 
 
-def test_typical_error_reflects_how_much_location_was_given(client: TestClient) -> None:
+@pytest.mark.parametrize(
+    ("location", "grade"),
+    [
+        ({}, "holdout_city_only"),
+        ({"district": "Pankow"}, "holdout_district_only"),
+        ({"district": "Pankow", "quarter": "Prenzlauer Berg"}, "holdout"),
+        ({"postal_code": "10405"}, "holdout"),
+    ],
+)
+def test_typical_error_reflects_how_much_the_request_says(
+    client: TestClient, location: dict, grade: str
+) -> None:
     metrics = api_main.app.state.predictor.metrics
-    base = {"city": "berlin", "living_area_sqm": 70, "rooms": 3}
-    city_only = client.post("/predict", json=base).json()
-    district = client.post("/predict", json={**base, "district": "Pankow"}).json()
-    located = client.post(
-        "/predict", json={**base, "district": "Pankow", "quarter": "Prenzlauer Berg"}
-    ).json()
-    assert district["typical_error_pct"] == metrics["holdout_district_only"]["median_ape_pct"]
-    assert city_only["typical_error_pct"] == metrics["holdout_city_only"]["median_ape_pct"]
-    assert located["typical_error_pct"] == metrics["holdout"]["median_ape_pct"]
+    base = {"city": "berlin", "living_area_sqm": 70, "rooms": 3, **location}
+
+    def quoted(**details: object) -> float:
+        return client.post("/predict", json={**base, **details}).json()["typical_error_pct"]
+
+    assert quoted(energy_efficiency_class="C") == metrics[grade]["median_ape_pct"]
+    assert quoted() == metrics[f"{grade}_no_details"]["median_ape_pct"]
+    assert quoted(floor=2) == quoted()  # the floor alone hardly helps
+    assert quoted(energy_efficiency_class="?") == quoted()  # not a class: same as unknown
 
 
-def test_district_only_quotes_city_error_when_the_model_lacks_its_grade() -> None:
+def test_typical_error_falls_back_for_models_without_the_newer_grades() -> None:
     # models trained before 2026-12-21, or with too few district listings
     metrics = {"holdout": {"median_ape_pct": 12.5}, "holdout_city_only": {"median_ape_pct": 18.9}}
     base = {"city": "berlin", "living_area_sqm": 70}

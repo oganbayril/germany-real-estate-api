@@ -39,8 +39,8 @@ class PredictResponse(BaseModel):
     typical_error_pct: float | None = Field(
         description=(
             "Model's hold-out median absolute percentage error, as a rough ± guide: "
-            "graded on listings with as much location detail as this request (quarter or "
-            "postal code, district only, or city only)."
+            "graded on listings with as much detail as this request (quarter or postal "
+            "code, district only, or city only; with or without an energy class)."
         )
     )
 

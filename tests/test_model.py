@@ -93,8 +93,11 @@ def test_train_model_reports_reasonable_metrics(synthetic_listings: pd.DataFrame
         "cv",
         "cv_city_only",
         "holdout",
+        "holdout_no_details",
         "holdout_city_only",
+        "holdout_city_only_no_details",
         "holdout_district_only",
+        "holdout_district_only_no_details",
     }
     holdout = result.metrics["holdout"]
     # the synthetic signal is strong -> the model should be well within 25% MAPE
@@ -267,8 +270,11 @@ def test_train_model_chooses_between_all_candidates(synthetic_listings: pd.DataF
         "cv",
         "cv_city_only",
         "holdout",
+        "holdout_no_details",
         "holdout_city_only",
+        "holdout_city_only_no_details",
         "holdout_district_only",
+        "holdout_district_only_no_details",
     }
     assert sum(meta["city_rows"].values()) == meta["n_rows_total"]
 
@@ -355,6 +361,38 @@ def test_no_district_only_grade_from_a_handful_of_listings(
     df = synthetic_listings.assign(district=None)
     df.loc[df.index[:40], "district"] = "A"  # ~8 of them land in the hold-out
     assert "holdout_district_only" not in train_model(df, seed=0).metrics
+
+
+def test_leaving_out_the_energy_class_is_not_priced_as_a_clue(
+    synthetic_listings: pd.DataFrame,
+) -> None:
+    # Listings that don't state an energy class are cheap here (as run-down flats
+    # might be). Someone who merely doesn't know it must not get their price.
+    df = synthetic_listings.copy()
+    df["energy_efficiency_class"] = "C"
+    df.loc[df.index[::8], "energy_efficiency_class"] = None
+    df.loc[df.index[::8], "price_eur"] *= 0.5
+    pipe = train_model(df, seed=0).pipeline
+
+    def rate(**details: object) -> float:
+        request = {"city": "berlin", "living_area_sqm": 80.0, "rooms": 3.0, **details}
+        return float(np.exp(pipe.predict(_features(pd.DataFrame([request])))[0])) / 80
+
+    assert rate(energy_efficiency_class="C") == pytest.approx(6500, rel=0.12)
+    assert rate() > 5000  # 3250 is what listings with none stated go for
+
+
+def test_details_dropout_hides_floor_and_energy_consistently(
+    synthetic_listings: pd.DataFrame,
+) -> None:
+    x = _features(synthetic_listings)
+    xd, yd = train_mod._with_dropout(x, np.arange(len(x), dtype=float))
+    assert len(xd) == len(yd) == 8 * len(x)
+    hidden = xd.iloc[4 * len(x) :]
+    assert hidden[["floor", "energy_class_ordinal"]].isna().all().all()
+    assert (hidden[["floor_missing", "energy_class_missing"]] == 1).all().all()
+    assert list(xd.iloc[: len(x)]["floor_missing"]) == list(x["floor_missing"])
+    assert list(yd[4 * len(x) : 5 * len(x)]) == list(range(len(x)))
 
 
 # -- how location reaches the model -----------------------------------

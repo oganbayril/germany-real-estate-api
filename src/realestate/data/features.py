@@ -35,8 +35,8 @@ CATEGORICAL_FEATURES = [
 FEATURE_COLUMNS = NUMERIC_FEATURES + FLAG_FEATURES + CATEGORICAL_FEATURES
 
 # Energy certificate classes, worst -> best. Missing -> NaN + a flag.
-_ENERGY_ORDER = ["H", "G", "F", "E", "D", "C", "B", "A", "A+"]
-_ENERGY_ORDINAL = {cls: i for i, cls in enumerate(_ENERGY_ORDER)}
+ENERGY_CLASSES = ["H", "G", "F", "E", "D", "C", "B", "A", "A+"]
+_ENERGY_ORDINAL = {cls: i for i, cls in enumerate(ENERGY_CLASSES)}
 
 
 def build_feature_frame(df: pd.DataFrame) -> pd.DataFrame:

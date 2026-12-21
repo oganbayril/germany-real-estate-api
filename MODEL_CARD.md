@@ -106,11 +106,31 @@ Checked on 21 December 2026 by refitting the live setup on 6,428 listings
   district), and `/predict` quotes that figure for district-only requests, or
   the city-only one if the live model has no such grade.
 - **Every grade above keeps the floor and energy class**, which ~70 % and ~74 %
-  of listings state. Without the two, the error is ~17 % with a quarter and
-  ~22 % for city, size and rooms alone, the least the demo accepts. The
-  energy class accounts for nearly all of that. `/predict` doesn't reflect it yet.
+  of listings state. Without the two, the error was ~17 % with a quarter and
+  ~22 % for city, size and rooms alone, the least the demo accepts. Nearly all
+  of that is the energy class. See the next section.
 - Misses above 50 % (5 % of listings) are most common among the cheapest fifth
   (9 %) and the largest fifth (8 %), not the most expensive (4 %).
+
+### Requests without floor or energy class
+
+Listings that state no energy class aren't typical flats, so a model trained
+only on listings as scraped treats "not told" as a clue. Since 21 December 2026
+each fit therefore also trains on a second set of copies with floor and energy
+class removed, at every location level. 5-fold CV on 6,428 listings, mean of
+three seeds, median APE:
+
+| request | before | with those copies |
+|---|---|---|
+| as scraped | 12.9 % | 13.5 % |
+| as scraped, no floor or energy class | 17.2 % | 15.7 % |
+| city only | 18.5 % | 18.8 % |
+| city, size and rooms only | 22.2 % | 21.8 % |
+
+It costs half a point on fully described listings to gain 1.5 on the requests
+visitors are more likely to send. Every hold-out grade now has a `_no_details`
+twin, and `/predict` quotes it when a request has no energy class. Snapshots
+above this date are from the earlier training.
 
 ## Model selection
 

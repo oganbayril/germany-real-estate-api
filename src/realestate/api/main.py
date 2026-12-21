@@ -38,7 +38,7 @@ from realestate.api.schemas import (
 )
 from realestate.cities import city_name
 from realestate.config import get_settings
-from realestate.data.features import is_city_name, quarter_from_address
+from realestate.data.features import ENERGY_CLASSES, is_city_name, quarter_from_address
 from realestate.db.models import Listing, ScrapeRun
 from realestate.db.session import session_scope
 from realestate.model.predict import PricePredictor
@@ -148,18 +148,24 @@ def health() -> HealthResponse:
 
 
 def _grade_for(body: PredictRequest, metrics: dict) -> dict:
-    """The hold-out grade matching how much location the request gives.
+    """The hold-out grade matching how much the request says about the flat.
 
     A district alone says little more than the city, so a model without that
-    grade (older, or too few such listings) quotes the city-only one.
+    grade (older, or too few such listings) quotes the city-only one. Without an
+    energy class -- a much stronger clue than the floor -- the ``_no_details``
+    grade applies, where the model has it.
     """
-    located = metrics.get("holdout") or {}
     if body.postal_code or body.quarter:
-        return located
-    city_only = metrics.get("holdout_city_only") or located
-    if body.district:
-        return metrics.get("holdout_district_only") or city_only
-    return city_only
+        names = ["holdout"]
+    elif body.district:
+        names = ["holdout_district_only", "holdout_city_only", "holdout"]
+    else:
+        names = ["holdout_city_only", "holdout"]
+    name = next((n for n in names if metrics.get(n)), "holdout")
+    grade = metrics.get(name) or {}
+    if body.energy_efficiency_class in ENERGY_CLASSES:
+        return grade
+    return metrics.get(f"{name}_no_details") or grade
 
 
 @app.post("/predict", response_model=PredictResponse)

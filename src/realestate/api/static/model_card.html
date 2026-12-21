@@ -247,7 +247,7 @@
     <p>
       Both figures are for listings as advertised, and most of those state an
       energy class. It is one of the stronger clues to a flat's price, so
-      leaving it out makes an estimate noticeably less precise.
+      leaving it out makes an estimate noticeably less precise<span id="noDetails"></span>.
     </p>
     <p class="muted" id="testNote">
       How these numbers are measured: a test copy of the model learns from most
@@ -403,6 +403,12 @@ function render(m) {
   if (cityOnly != null) {
     $('cityOnlyPct').textContent = '±' + Math.round(cityOnly) + '%';
     $('cityOnly').hidden = false;
+  }
+  const located = m.metrics?.holdout_no_details?.median_ape_pct;
+  const bare = m.metrics?.holdout_city_only_no_details?.median_ape_pct;
+  if (located != null && bare != null) {
+    $('noDetails').textContent = ': without floor and energy class it is ±' + Math.round(located) +
+      '% with a quarter, and ±' + Math.round(bare) + '% from city, size and rooms alone';
   }
   const districtOnly = m.metrics?.holdout_district_only?.median_ape_pct;
   if (districtOnly != null) {

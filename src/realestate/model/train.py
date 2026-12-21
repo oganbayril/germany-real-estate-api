@@ -11,12 +11,14 @@ The hold-out split is never used for choosing, so its metrics stay honest.
 Every scraped listing has a district and postal code, but a request often has
 neither (the demo page has no postal-code field). So every fit also sees copies
 of its rows with location detail removed, coarsest last -- see
-``_with_location_dropout`` -- and an unseen location value is treated the same
+``_with_dropout`` -- and an unseen location value is treated the same
 as a missing one: both fall back to what the model knows at the coarser level.
+The same goes for floor and energy class, which a visitor often can't fill in.
 
 Metrics are reported in euro terms (predictions are exponentiated back from log
 space): out-of-fold cross-validation on the training split for a stable estimate,
-plus a held-out test split, graded twice: as scraped, and as a city-only request.
+plus a held-out test split, graded once per amount of detail a request can carry
+(see ``_holdout_grades``).
 The artifact that gets saved is refit on *all* rows.
 """
 
@@ -76,9 +78,15 @@ def build_pipeline(model_type: str = DEFAULT_MODEL) -> Pipeline:
     return CANDIDATES[model_type].build()
 
 
-def _with_location_dropout(x: pd.DataFrame, y: np.ndarray) -> tuple[pd.DataFrame, np.ndarray]:
-    """The rows as scraped plus one copy per ``LOCATION_DROPOUT`` level."""
+def _with_dropout(x: pd.DataFrame, y: np.ndarray) -> tuple[pd.DataFrame, np.ndarray]:
+    """The rows as scraped plus one copy per ``LOCATION_DROPOUT`` level, each of
+    them both with and without the optional details (floor, energy class).
+
+    A demo visitor rarely knows the energy class, and a listing that leaves it
+    out isn't a typical flat, so "missing" has to be taught as "not told".
+    """
     copies = [x] + [_blank(x, cols) for cols in LOCATION_DROPOUT]
+    copies += [_without_details(copy) for copy in copies]
     return pd.concat(copies, ignore_index=True), np.tile(y, len(copies))
 
 
@@ -89,8 +97,15 @@ def _blank(x: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
     return out
 
 
+def _without_details(x: pd.DataFrame) -> pd.DataFrame:
+    """As if floor and energy class had not been given."""
+    return _blank(x, ["floor", "energy_class_ordinal"]).assign(
+        floor_missing=np.int8(1), energy_class_missing=np.int8(1)
+    )
+
+
 def _fit(x: pd.DataFrame, y: np.ndarray, model_type: str = DEFAULT_MODEL) -> Pipeline:
-    return build_pipeline(model_type).fit(*_with_location_dropout(x, y))
+    return build_pipeline(model_type).fit(*_with_dropout(x, y))
 
 
 def _metrics(y_true_log: np.ndarray, y_pred_log: np.ndarray) -> dict[str, float]:
@@ -108,6 +123,28 @@ def _metrics(y_true_log: np.ndarray, y_pred_log: np.ndarray) -> dict[str, float]
         "r2_log": float(r2_score(y_true_log, y_pred_log)),
         "r2_eur": float(r2_score(true_eur, pred_eur)),
     }
+
+
+def _holdout_grades(pipe: Pipeline, x: pd.DataFrame, y: np.ndarray) -> dict[str, dict[str, float]]:
+    """Grade the hold-out once per amount of information a request can carry.
+
+    ``holdout`` is the listings as scraped. The demo page needs less: by default
+    it sends no location (``_city_only``), or a district without a quarter
+    (``_district_only``, graded on the listings that name one). Each also comes
+    as ``_no_details``: the same request without floor and energy class.
+    """
+    requests = {"holdout": (x, y), "holdout_city_only": (_blank(x, LOCATION_DROPOUT[-1]), y)}
+    has_district = x["district"].notna().to_numpy()
+    if has_district.sum() >= MIN_DISTRICT_ONLY_ROWS:
+        requests["holdout_district_only"] = (
+            _blank(x[has_district], ["postal_prefix", "quarter"]),
+            y[has_district],
+        )
+    grades = {}
+    for name, (rows, target) in requests.items():
+        grades[name] = _metrics(target, pipe.predict(rows))
+        grades[f"{name}_no_details"] = _metrics(target, pipe.predict(_without_details(rows)))
+    return grades
 
 
 @dataclass
@@ -232,18 +269,7 @@ def train_model(
     log.info("model selection: %s", selection.reason)
 
     holdout_pipe = _fit(x_tr, y_tr, chosen)
-    holdout_metrics = _metrics(y_te, holdout_pipe.predict(x_te))
-    # What the demo page sends by default: city, size, rooms -- no location detail.
-    city_only = _blank(x_te, LOCATION_DROPOUT[-1])
-    city_only_metrics = _metrics(y_te, holdout_pipe.predict(city_only))
-
-    # District picked but no quarter or postal code: graded only on listings that
-    # name a district (most name just a quarter), and much closer to city-only.
-    has_district = x_te["district"].notna().to_numpy()
-    district_only_metrics = None
-    if has_district.sum() >= MIN_DISTRICT_ONLY_ROWS:
-        district_only = _blank(x_te[has_district], ["postal_prefix", "quarter"])
-        district_only_metrics = _metrics(y_te[has_district], holdout_pipe.predict(district_only))
+    holdout_grades = _holdout_grades(holdout_pipe, x_te, y_te)
 
     # the deployed artifact is refit on every row
     final_pipe = _fit(x, y, chosen)
@@ -265,6 +291,7 @@ def train_model(
         "per_sqm_target": CANDIDATES[chosen].per_sqm,
         "selection": selection.as_dict(switch_margin_pts),
         "location_dropout": LOCATION_DROPOUT,
+        "details_dropout": ["floor", "energy_efficiency_class"],
         "cities": sorted(map(str, pd.Series(df.get("city")).dropna().unique())),
         # rows per city the model actually learned from; the API only offers a
         # city once it has enough of them
@@ -279,11 +306,8 @@ def train_model(
     metrics = {
         "cv": scores["cv"],
         "cv_city_only": scores["cv_city_only"],
-        "holdout": holdout_metrics,
-        "holdout_city_only": city_only_metrics,
+        **holdout_grades,
     }
-    if district_only_metrics is not None:
-        metrics["holdout_district_only"] = district_only_metrics
     return TrainResult(final_pipe, metrics, metadata)
 
 
@@ -386,12 +410,11 @@ def _print_report(result: TrainResult, saved_to: str) -> None:
     print("candidates (CV median abs. % error on the training split):")
     print(_selection_table(selection))
     print(selection["reason"])
-    for split in ("cv", "holdout", "holdout_district_only", "holdout_city_only"):
-        m = result.metrics.get(split)
-        if m is None:
+    for split, m in result.metrics.items():
+        if split == "cv_city_only":  # already in the candidates table
             continue
         print(
-            f"{split:>21}  n={m['n']:<5} "
+            f"{split:>32}  n={m['n']:<5} "
             f"MAE EUR {m['mae_eur']:>10,.0f}  "
             f"median APE {m['median_ape_pct']:>5.1f}%  "
             f"MAPE {m['mape_pct']:>5.1f}%  "

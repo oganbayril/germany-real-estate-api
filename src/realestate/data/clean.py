@@ -41,7 +41,7 @@ class CleanBounds:
     living_area_sqm: tuple[float, float] = (15.0, 400.0)
     price_per_sqm: tuple[float, float] = (500.0, 25_000.0)
     rooms: tuple[float, float] = (1.0, 12.0)
-    floor: tuple[float, float] = (0.0, 40.0)
+    floor: tuple[float, float] = (-2.0, 40.0)  # basement flats are -1
 
 
 DEFAULT_BOUNDS = CleanBounds()

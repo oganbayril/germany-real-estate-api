@@ -88,6 +88,9 @@ class Listing(TimestampMixin, Base):
     has_cellar: Mapped[bool | None] = mapped_column(Boolean)
     has_parking: Mapped[bool | None] = mapped_column(Boolean)
     is_barrier_free: Mapped[bool | None] = mapped_column(Boolean)
+    is_rented: Mapped[bool | None] = mapped_column(Boolean)
+    commission_free: Mapped[bool | None] = mapped_column(Boolean)
+    built_before_1950: Mapped[bool | None] = mapped_column(Boolean)
 
     # Lifecycle
     listing_status: Mapped[str] = mapped_column(String(16), default="active")

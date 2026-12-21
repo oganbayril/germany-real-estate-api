@@ -217,6 +217,21 @@ def test_parse_listings_2026_10_layout(source: ImmoweltSource) -> None:
     assert second["energy_efficiency_class"] == "D"
 
 
+def test_card_details_are_stored_but_not_the_advert_text(source: ImmoweltSource) -> None:
+    html = (FIXTURES / "search_berlin_2026-10.html").read_text(encoding="utf-8")
+    url = "https://www.immowelt.de/suche/kaufen/wohnung/balkon-terrasse/berlin-10115/x"
+    records = source.parse_listings(html, SearchTask(url=url, city="berlin"))
+    assert all(r["has_balcony"] is True for r in records)
+
+    rented, sixties, first = records[:3]
+    assert rented["is_rented"] is True
+    assert rented["raw"]["headline"] == "Wohnung zum Kauf"
+    assert sixties["year_built"] == 1965
+    assert first["condition"] == "first_occupancy"
+    assert "condition" not in rented  # unknown stays out, so it can't erase a known value
+    assert "Gelegenheit" not in json.dumps(rented, ensure_ascii=False)  # snippet wording
+
+
 def test_unparseable_cards_raise_layout_changed(source: ImmoweltSource) -> None:
     from realestate.scraper.base import LayoutChanged
 

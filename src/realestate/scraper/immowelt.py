@@ -29,6 +29,7 @@ from realestate.cities import CITIES
 from realestate.config import get_settings
 from realestate.data.features import is_city_name
 from realestate.scraper.base import Fetcher, LayoutChanged, Record, SearchTask
+from realestate.scraper.card_details import card_details, parse_floor, property_type
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +59,6 @@ def _fetchable(url: str) -> bool:
 _NUM_RE = re.compile(r"-?\d[\d.]*(?:,\d+)?")
 _MIN_CARDS_FOR_LAYOUT_CHECK = 5
 _KEYFACTS_RE = re.compile(r"\d\s*(?:Zimmer|m²)")
-_FLOOR_RE = re.compile(r"(\d+)\.\s*(?:OG|Geschoss|Obergeschoss)", re.IGNORECASE)
 
 
 class ImmoweltSource:
@@ -195,7 +195,7 @@ class ImmoweltSource:
         records: dict[str, Record] = {}
         cards = tree.css("[data-testid='serp-core-classified-card-testid']")
         for card in cards:
-            record = _card_record(card, task.city)
+            record = _card_record(card, task)
             if record is not None:
                 records.setdefault(record["expose_id"], record)
         # A few odd cards (no price) are normal; a full page of listing cards
@@ -214,7 +214,7 @@ class ImmoweltSource:
 # --------------------------------------------------------------------------
 # card parsing
 # --------------------------------------------------------------------------
-def _card_record(card: LexborNode, city: str) -> Record | None:
+def _card_record(card: LexborNode, task: SearchTask) -> Record | None:
     link = card.css_first("a[href*='/expose/']")
     match = _EXPOSE_RE.search(link.attributes.get("href") or "") if link else None
     if match is None:
@@ -223,35 +223,45 @@ def _card_record(card: LexborNode, city: str) -> Record | None:
 
     price = _price(card)
     keyfacts = _keyfacts_text(card)
-    rooms, area, floor = _keyfacts(keyfacts)
+    rooms, area = _keyfacts(keyfacts)
+    floor, total_floors = parse_floor(keyfacts)
+    headline = _headline(card)
     if price is None or area is None:
         return None
 
     address = _tid_text(card, "cardmfe-description-box-address")
     district, postal = _split_address(address)
-    if is_city_name(district, city):
+    if is_city_name(district, task.city):
         district = None  # "Quarter, City (plz)" address: there is no district segment
 
     return {
         "expose_id": expose_id,
         "url": f"{BASE_URL}/expose/{expose_id}",
-        "city": city,
+        "city": task.city,
         "price_eur": price,
         "living_area_sqm": area,
         "rooms": rooms,
         "floor": floor,
+        "total_floors": total_floors,
         "address": address,
         "district": district,
         "postal_code": postal,
         "energy_efficiency_class": _energy_class(
             _tid_text(card, "card-mfe-energy-performance-class")
         ),
-        "property_type": _property_type(_tid_text(card, "cardmfe-description-box-text-test-id")),
+        "property_type": property_type(headline),
         "raw": {
             "source": "immowelt-card",
             "price_per_sqm": round(price / area, 2) if area else None,
             "keyfacts": keyfacts,
+            "headline": headline,
         },
+        **card_details(
+            search_url=task.url,
+            headline=headline,
+            keyfacts=keyfacts,
+            snippet=_tid_text(card, "cardmfe-description-text-test-id"),
+        ),
     }
 
 
@@ -291,6 +301,18 @@ def _keyfacts_text(card: LexborNode) -> str | None:
     return None
 
 
+def _headline(card: LexborNode) -> str | None:
+    """ "Wohnung zum Kauf - Erstbezug · provisionsfrei": an unlabeled element in
+    the description box, so matched on its wording."""
+    box = card.css_first("[data-testid='cardmfe-description-box-text-test-id']")
+    for node in box.css("div, span") if box else ():
+        if next(node.iter(include_text=False), None) is None:
+            text = re.sub(r"\s+", " ", node.text(separator=" ", strip=True))
+            if " zum Kauf" in text:
+                return text[:200]
+    return None
+
+
 def _price(card: LexborNode) -> float | None:
     node = card.css_first("[data-testid='cardmfe-price-testid']")
     if node is None:
@@ -299,14 +321,12 @@ def _price(card: LexborNode) -> float | None:
     return _num(node.attributes.get("aria-label")) or _num(node.text())
 
 
-def _keyfacts(text: str | None) -> tuple[float | None, float | None, int | None]:
+def _keyfacts(text: str | None) -> tuple[float | None, float | None]:
     if not text:
-        return None, None, None
+        return None, None
     rooms = _num(_search1(r"([\d,]+)\s*Zimmer", text))
-    area = _num(_search1(r"([\d,]+)\s*m", text))
-    floor_match = _FLOOR_RE.search(text)
-    floor = int(floor_match.group(1)) if floor_match else None
-    return rooms, area, floor
+    area = _num(_search1(r"([\d.,]+)\s*m", text))
+    return rooms, area
 
 
 def _split_address(text: str | None) -> tuple[str | None, str | None]:
@@ -324,13 +344,6 @@ def _energy_class(text: str | None) -> str | None:
         return None
     match = re.search(r"\b([A-H][+]?)\b", text)
     return match.group(1) if match else None
-
-
-def _property_type(text: str | None) -> str:
-    low = (text or "").lower()
-    if "haus" in low:
-        return "house"
-    return "apartment"
 
 
 # --------------------------------------------------------------------------

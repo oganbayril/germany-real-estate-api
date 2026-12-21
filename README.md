@@ -108,7 +108,12 @@ small sanitized sample fixture only.
 
 Only search-results pages are fetched, not per-listing detail pages: Immowelt (and
 ImmoScout24) guard detail pages with DataDome. Everything stored comes from the
-results cards — price, area, rooms, floor, district, postal code, energy class.
+results cards — price, area, rooms, floor, district, postal code, energy class,
+and, where the card or the search filter it was found under says so, condition,
+building year, rented or vacant, balcony, garden, parking and commission
+(`scraper/card_details.py`; collected since 21 December 2026, not yet used by the
+model). The advert text itself is never stored: it can contain names and phone
+numbers.
 `scraper/immoscout.py` is a dormant placeholder (IS24 blocks plain HTTP entirely).
 
 Both portals do have official APIs, but neither is a free/self-serve option: IS24's

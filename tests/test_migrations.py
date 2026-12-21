@@ -62,3 +62,37 @@ def test_city_name_districts_are_cleared(alembic_config: Config) -> None:
         rows = dict(conn.execute(text("SELECT expose_id, district FROM listings")).all())
     engine.dispose()
     assert rows == {"e0": None, "e1": None, "e2": "Pankow", "e3": None}
+
+
+def test_floor_and_property_type_are_repaired(alembic_config: Config) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_config, "b4e8f1a2c6d3")
+    engine = create_engine(get_settings().database_url)
+    rows = {
+        "slash": (None, "house", '{"keyfacts": "3 Zimmer · 85 m² · Geschoss EG/6"}'),
+        "known": (3, "apartment", '{"keyfacts": "3 Zimmer · 63 m² · 3. Geschoss"}'),
+        "noraw": (None, "apartment", None),
+    }
+    with engine.begin() as conn:
+        for expose_id, (floor, kind, raw) in rows.items():
+            conn.execute(
+                text(
+                    "INSERT INTO listings (expose_id, city, floor, property_type, raw,"
+                    " listing_status, first_seen_at, last_seen_at)"
+                    " VALUES (:e, 'muenchen', :f, :k, :r, 'active', CURRENT_TIMESTAMP,"
+                    " CURRENT_TIMESTAMP)"
+                ),
+                {"e": expose_id, "f": floor, "k": kind, "r": raw},
+            )
+
+    command.upgrade(alembic_config, "head")
+    query = "SELECT expose_id, floor, total_floors, property_type FROM listings"
+    with engine.connect() as conn:
+        got = {r[0]: tuple(r[1:]) for r in conn.execute(text(query))}
+    engine.dispose()
+    assert got == {
+        "slash": (0, 6, "apartment"),
+        "known": (3, None, "apartment"),
+        "noraw": (None, None, "apartment"),
+    }

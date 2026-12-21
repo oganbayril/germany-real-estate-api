@@ -40,6 +40,9 @@ _LISTING_FIELDS = {
     "has_cellar",
     "has_parking",
     "is_barrier_free",
+    "is_rented",
+    "commission_free",
+    "built_before_1950",
     "raw",
 }
 

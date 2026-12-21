@@ -101,8 +101,10 @@ Checked on 21 December 2026 by refitting the live setup on 6,428 listings
 - Near-duplicate listings aren't what makes the score. The newest-20 % test is
   the closest to real use, so ~15 % is the cautious figure to quote.
 - **A district without a quarter is only slightly better than the city alone:**
-  ~16.5 %, against ~13 % with a quarter. `/predict` returns the located figure
-  for both, so it is too optimistic for district-only requests.
+  ~16.5 %, against ~13 % with a quarter. Retrains since then grade it
+  separately (`holdout_district_only`, on hold-out listings that name a
+  district), and `/predict` quotes that figure for district-only requests, or
+  the city-only one if the live model has no such grade.
 
 ## Model selection
 
@@ -258,9 +260,15 @@ Re-run with `realestate-compare-models`.
   alone is over a quarter; Stuttgart and Hannover have ~200 each), skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.
+- **Floor was mostly missing until 21 December 2026.** The scraper read "3.
+  Geschoss" but not "Geschoss 2/5" or "EG", so only 34 % of listings had a floor
+  and none were marked ground floor. Repaired from the stored card line: 70 %.
 - **Thin features.** No year built, condition, heating type, or amenities — those
   live on detail pages the scraper doesn't fetch. Two identical-on-paper flats in
-  very different states get the same prediction.
+  very different states get the same prediction. Since 21 December 2026 the
+  scraper stores what the cards do reveal (new build or renovated, building
+  year, rented out, balcony, parking, commission-free); the model doesn't use
+  it yet, until enough listings have it to test whether it helps.
 - **No calibrated uncertainty.** `typical_error_pct` is just the hold-out median
   APE, offered as a rough ± guide, not a prediction interval.
 - **Intended use:** a portfolio demonstration of an end-to-end ML system

@@ -231,8 +231,9 @@
     </p>
     <p id="example"></p>
     <p>
-      The other half miss by more, and a few miss by a lot — mostly very large,
-      expensive or unusual flats, where there are only a handful of similar
+      The other half miss by more, and a few miss by a lot — most often flats that
+      are unusually cheap for their area (perhaps rented out or run-down, which
+      the model can't see) and very large ones, where there are fewer similar
       examples to learn from. Averaged over every estimate, the miss is about
       <strong id="meanPct">—</strong>.
     </p>
@@ -241,7 +242,12 @@
       city, the model can't tell a pricey neighbourhood from a cheap one, so half
       of estimates land within <strong id="cityOnlyPct">—</strong> instead.
       Picking a quarter on the demo page helps most; a district alone is a much
-      rougher clue.
+      rougher clue<span id="districtOnly"></span>.
+    </p>
+    <p>
+      Both figures are for listings as advertised, and most of those state an
+      energy class. It is one of the stronger clues to a flat's price, so
+      leaving it out makes an estimate noticeably less precise.
     </p>
     <p class="muted" id="testNote">
       How these numbers are measured: a test copy of the model learns from most
@@ -255,7 +261,7 @@
     <p>
       There are many ways to build a price predictor. Every week, several
       different kinds are trained on the same listings and tested the same way,
-      and the one that estimates prices best from just the city, size and rooms
+      and the one that estimates prices best when it isn't told the neighbourhood
       is used.
     </p>
     <p>
@@ -397,6 +403,10 @@ function render(m) {
   if (cityOnly != null) {
     $('cityOnlyPct').textContent = '±' + Math.round(cityOnly) + '%';
     $('cityOnly').hidden = false;
+  }
+  const districtOnly = m.metrics?.holdout_district_only?.median_ape_pct;
+  if (districtOnly != null) {
+    $('districtOnly').textContent = ' (±' + Math.round(districtOnly) + '%)';
   }
   if (holdout.mape_pct != null) $('meanPct').textContent = Math.round(holdout.mape_pct) + '%';
   // The graded copy is fit on the train split only; the deployed model is refit

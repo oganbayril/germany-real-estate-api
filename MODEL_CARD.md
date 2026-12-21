@@ -105,6 +105,12 @@ Checked on 21 December 2026 by refitting the live setup on 6,428 listings
   separately (`holdout_district_only`, on hold-out listings that name a
   district), and `/predict` quotes that figure for district-only requests, or
   the city-only one if the live model has no such grade.
+- **Every grade above keeps the floor and energy class**, which ~70 % and ~74 %
+  of listings state. Without the two, the error is ~17 % with a quarter and
+  ~22 % for city, size and rooms alone, the least the demo accepts. The
+  energy class accounts for nearly all of that. `/predict` doesn't reflect it yet.
+- Misses above 50 % (5 % of listings) are most common among the cheapest fifth
+  (9 %) and the largest fifth (8 %), not the most expensive (4 %).
 
 ## Model selection
 

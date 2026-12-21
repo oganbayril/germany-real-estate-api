@@ -1,7 +1,7 @@
 [project]
 name = "germany-real-estate-api"
 version = "0.1.0"
-description = "German real-estate price predictor: ImmoScout24 scraper -> Postgres -> XGBoost -> FastAPI"
+description = "German real-estate price predictor: Immowelt scraper -> Postgres -> XGBoost -> FastAPI"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

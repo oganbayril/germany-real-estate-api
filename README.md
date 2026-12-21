@@ -20,7 +20,8 @@ mid-October has hit an IP-wide block. (Late-November runs did end early, on
 Immowelt's new-build search pages: those show a captcha to every visitor, so
 they're now skipped, and one blocked page no longer ends a run. Two early
 December runs stopped on niche searches that listed only units of one new-build
-project; the layout-change check no longer counts those.) The model
+project; the layout-change check no longer counts those, and every run since
+has fetched all 70 pages, apart from one a server update restarted.) The model
 retrains automatically once enough real data has accumulated, otherwise it
 serves a bundled 180-row sample bootstrap.
 
@@ -125,7 +126,7 @@ clips outliers (price, area, €/m², rooms, floor), and de-dupes relistings.
 the prediction API run identical feature code. It produces a fixed column
 contract (`FEATURE_COLUMNS`): numeric (`living_area_sqm`, `rooms`, `floor`,
 `area_per_room`, `energy_class_ordinal`), missing-value flags, and category-dtype
-columns (`city`, `district`, `postal_prefix`). Target is `price_log = ln(price)`;
+columns (`city`, `district`, `quarter`, `postal_prefix`). Target is `price_log = ln(price)`;
 `target_to_price` inverts it.
 
 ## Model
@@ -136,8 +137,9 @@ location columns as categories (it splits on sets of districts directly) and
 learns log price per m², with size multiplied back in; the other candidates get
 ordinal-encoded location codes. In December 2026 that change cut XGBoost's error
 on listings with a district or postcode from ~15% to ~13% (see
-[MODEL_CARD.md](MODEL_CARD.md#location-handling-december-2026)). The regressor is chosen each run from
-the candidates in `model/candidates.py` (XGBoost, HistGradientBoosting, random
+[MODEL_CARD.md](MODEL_CARD.md#location-handling-december-2026)).
+
+The regressor is chosen each run from the candidates in `model/candidates.py` (XGBoost, HistGradientBoosting, random
 forest, linear regression) by cross-validation on the training split, ranked by
 city-only error, keeping the live type unless another wins by a clear margin —
 see [MODEL_CARD.md](MODEL_CARD.md#model-selection).
@@ -153,13 +155,15 @@ through the same `build_feature_frame`.
 
 The model retrains weekly, so live numbers (row count, hold-out error) are on
 [/model-card](https://germany-real-estate.oganbayril.com/model-card) rather than
-here. As of the 5 December 2026 retrain: ~4,500 listings across 10 cities,
-eight of them on the demo page (each of the five added in late October appears
-once the model has 150 of its listings; Dresden, Frankfurt and Düsseldorf have,
-Stuttgart and Hannover haven't yet), half of predictions within ~14.5% of the
-asking price, or ~18% from the city alone. XGBoost has won every weekly
-comparison so far, with HistGradientBoosting close behind. Features are thin by design
-(card-only), so more data and richer features are the obvious next gains.
+here. As of the 19 December 2026 retrain: ~6,000 listings across 10 cities, all
+of them on the demo page, half of predictions within ~12.5% of the asking price
+when the neighbourhood is known, or ~19% from the city alone. XGBoost has won
+every weekly comparison so far. On harder tests the located figure is ~13.5%
+(no other listing from the same building in training) and ~15% (trained on
+older listings, tested on the newest); multiplying the area by the postcode's
+median price per m² gets ~18% (see
+[MODEL_CARD.md](MODEL_CARD.md#how-good-is-that)). Features are thin by design
+(card-only), so richer features are the obvious next gain.
 
 ## API
 

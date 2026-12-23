@@ -1,10 +1,13 @@
 [Unit]
-Description=Run the Immowelt scrape ~twice a week
+Description=Run the Immowelt scrape three times a week
 
 [Timer]
-# Monday and Thursday early morning, plus up to 6h of jitter so the request
-# pattern isn't perfectly regular. Persistent catches up a missed run.
-OnCalendar=Mon,Thu 03:00
+# Monday, Wednesday and Friday early morning, plus up to 6h of jitter so the
+# request pattern isn't perfectly regular. Two days apart is the widest even
+# spacing for three runs, with the long gap over the weekend. Friday's run ends
+# by 14:00 at the latest, well before Saturday's retrain.
+# Persistent catches up a missed run.
+OnCalendar=Mon,Wed,Fri 03:00
 RandomizedDelaySec=6h
 Persistent=true
 

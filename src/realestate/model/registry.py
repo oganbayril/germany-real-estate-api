@@ -16,6 +16,7 @@ on Windows and Linux.
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +31,10 @@ _LATEST = "latest.txt"
 _MODEL_FILE = "model.joblib"
 _METRICS_FILE = "metrics.json"
 _METADATA_FILE = "metadata.json"
+
+# Weekly retrains: about three months of versions, enough to roll back to or
+# compare against, without the models dir growing for as long as the box runs.
+KEEP_VERSIONS = 12
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,17 @@ def save(
 def list_versions() -> list[str]:
     root = _models_root()
     return sorted(p.name for p in root.iterdir() if p.is_dir() and (p / _MODEL_FILE).exists())
+
+
+def prune(keep: int = KEEP_VERSIONS) -> list[str]:
+    """Delete all but the ``keep`` newest versions. The live one (what
+    ``latest.txt`` names) is kept even when it is older, say after a rollback.
+    Returns the versions removed."""
+    live = latest_version()
+    old = [v for v in list_versions()[: -keep or None] if v != live] if keep > 0 else []
+    for version in old:
+        shutil.rmtree(_models_root() / version, ignore_errors=True)
+    return old
 
 
 def latest_version() -> str | None:

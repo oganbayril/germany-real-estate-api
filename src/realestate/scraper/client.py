@@ -109,9 +109,11 @@ class ScrapeClient:
         self._blocked_backoff_s = blocked_backoff_s
         # When set, every request URL and every redirect hop must be on one of
         # these hosts -- stops a redirect (from the site or a MITM) sending the
-        # scraper to a link-local / cloud-metadata address.
+        # scraper to a link-local / cloud-metadata address. Checked in a request
+        # hook, so an off-list hop (robots.txt included) is never sent at all.
         self._allowed_hosts = allowed_hosts
         self._client = httpx.Client(
+            event_hooks={"request": [self._guard_request]},
             headers={
                 "User-Agent": user_agent,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -170,10 +172,8 @@ class ScrapeClient:
     def _throttle(self) -> None:
         target = random.uniform(*self._delay)
         elapsed = time.monotonic() - self._last_request_at
-        if 0 < elapsed < target:
+        if self._last_request_at and elapsed < target:  # the first request goes straight out
             time.sleep(target - elapsed)
-        elif self._last_request_at == 0.0:
-            pass  # first request, no wait
         self._last_request_at = time.monotonic()
 
     # -- diagnostics ---------------------------------------------------------
@@ -213,6 +213,10 @@ class ScrapeClient:
         if self._allowed_hosts is not None and urlsplit(url).netloc not in self._allowed_hosts:
             raise ScrapeError(f"refusing to fetch off-allowlist host: {url}")
 
+    def _guard_request(self, request: httpx.Request) -> None:
+        # httpx runs request hooks for every redirect hop too
+        self._check_host(str(request.url))
+
     # -- fetch -------------------------------------------------------------
     def get(self, url: str, *, referer: str | None = None) -> httpx.Response:
         self._check_host(url)
@@ -232,8 +236,6 @@ class ScrapeClient:
                 self._record(url, attempt=attempt, error=exc)
                 log.warning("transport error on %s (attempt %d): %s", url, attempt, exc)
             else:
-                for hop in (*resp.history, resp):
-                    self._check_host(str(hop.url))
                 marker = _block_marker(resp)
                 is_blocked = resp.status_code == 403 or marker is not None
                 self._record(url, attempt=attempt, response=resp, blocked=is_blocked, marker=marker)

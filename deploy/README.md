@@ -9,7 +9,7 @@ other services already on the box.
    internet  ──TLS──►  Caddy (:443)  ──►  uvicorn (127.0.0.1:8000)
                          │                      │
               realestate-scrape.timer  ───►  Postgres (localhost)
-              (Mon/Thu, gentle: 7 urls/city,  │      ▲
+              (Mon/Wed/Fri, gentle: 7 urls,  │      ▲
                120-240s delay, 14d URL cache)  │      │
               realestate-train.timer  ─────────┘      │
               (Sat, retrains → restarts API)           │
@@ -105,8 +105,13 @@ systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_RO
 
 ## Schedules
 
-- **Scrape** — VPS timer, `Mon,Thu 03:00` + up to 6h jitter, `Persistent=true`
-  (catches up a missed run on next boot/enable). Deliberately gentle:
+- **Scrape** — VPS timer, `Mon,Wed,Fri 03:00` + up to 6h jitter, `Persistent=true`
+  (catches up a missed run on next boot/enable). Two runs a week until
+  2026-12-23. The third run is one more session at the same pace, whose last four
+  runs (#35-#38) saw no block, not a longer or faster session. Runs 48h apart
+  are untested, though. If
+  `block-report` shows blocks coming back, drop to `Mon,Thu` again before
+  touching the delay. Deliberately gentle:
   `RE_SCRAPE_MAX_SEARCH_URLS_PER_CITY=7`, `RE_SCRAPE_DELAY_MIN_S=120` /
   `_MAX_S=240`, and the sitemap-derived URL pool is cached for
   `RE_SCRAPE_DISCOVERY_CACHE_DAYS` (14) so a routine run is ~70 real
@@ -142,16 +147,25 @@ systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_RO
   different URLs in a row are blocked. Runs #31 and #33 (2026-11-30, 12-07)
   ended `failed` on a false alarm: a niche search listed only units of one
   new-build project, which tripped the layout-change check. Those cards no
-  longer count towards it. Run #34 (2026-12-10) stays `running` forever: an
-  unattended systemd upgrade killed it, and the timer started #35 in its place.
-- **Retrain** — VPS, `Sat 04:00`. It first cross-validates every model type in
+  longer count towards it, and since 2026-12-23 one page whose cards don't
+  parse is skipped; only two in a row stop the run. Run #34 (2026-12-10) was
+  left `running`: an unattended systemd upgrade killed it, and the timer
+  started #35 in its place. Each run now marks any run still `running` after
+  12 hours as `aborted`, and the scraper turns SIGTERM (`systemctl stop`, the
+  5h timeout) into an `interrupted` run instead of dying mid-write. Blocked,
+  failed and interrupted runs exit non-zero, so they also show in
+  `systemctl --failed`; a run that fetched no search page at all (a blocked
+  sitemap) is `blocked` or `failed`, no longer `success`.
+- **Retrain** — VPS, `Sat 04:00`, the morning after the week's last scrape. It first cross-validates every model type in
   `RE_TRAIN_CANDIDATES` and keeps the live type unless another is at least
   `RE_TRAIN_SWITCH_MARGIN_PTS` better city-only (MODEL_CARD.md, "Model
   selection"); the email carries the comparison table and says when the type
-  switched. `realestate-train` refuses if the DB has
+  switched. The next line of the email says whether condition and rented-out are
+  used yet, and why (MODEL_CARD.md, "Condition and rented out"). `realestate-train` refuses if the DB has
   `< RE_MIN_TRAIN_ROWS` usable rows or the latest scrape run didn't succeed
-  (`blocked` status). A block that hits *after* real listings already landed is
-  recorded as `partial`, which still counts as retrain-eligible. It also refuses
+  (`blocked` or `failed`). A block that hits *after* real listings already landed is
+  recorded as `partial`, which still counts as retrain-eligible, as does an
+  `interrupted` run. It also refuses
   to deploy a model whose hold-out median error (as scraped or city-only) is more than
   `RE_MAX_ERROR_REGRESSION_PTS` (default 3) points worse than the live one's:
   the live model stays and the email says why. If the regression is expected
@@ -159,7 +173,11 @@ systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_RO
   `sudo -u realestate /opt/realestate/.venv/bin/realestate-train --force` and
   `systemctl restart realestate-api`. On a successful
   retrain it restarts `realestate-api` (≈2 s blip) so the new artifact is picked up.
-- **Backup** — VPS, nightly `02:30`, `pg_dump -Fc`, keeps the 7 newest.
+- **Backup** — VPS, nightly `02:30`, `pg_dump -Fc`, keeps the 7 newest. The
+  password reaches `pg_dump` through `PGPASSWORD`, not its command line, and a
+  dump is only renamed into place once it completes. The dumps sit on the same
+  disk as the database, so they don't survive losing the VPS: copy
+  `/opt/realestate/backups/` off the box too (e.g. a Hetzner Storage Box).
 
 ## If the VPS ever gets blocked
 
@@ -174,7 +192,7 @@ Copy-Item deploy\.scrape_local.env.example deploy\.scrape_local.env
 # edit it: RE_DB_PASSWORD from the VPS (grep RE_DATABASE_URL /opt/realestate/.env),
 #          RE_SMTP_PASSWORD (the shared Gmail app password)
 powershell -File deploy\scrape_local.ps1            # first run
-powershell -File deploy\register_scrape_task.ps1    # Mon/Thu, "start when available"
+powershell -File deploy\register_scrape_task.ps1    # Mon/Wed/Fri, "start when available"
 ```
 
 This was actually the setup from 2026-09-05 to 2026-09-13, believed necessary
@@ -214,9 +232,11 @@ timer for no functional gain at this scale.
   `models/` is writable only by `realestate`.
 - **`.env`** is `chmod 600`, loaded via systemd `EnvironmentFile=`, never baked
   into a unit or committed.
-- **Rate limits** — `slowapi`: `/predict` 30/min, `/stats` 60/min, 240/min
-  default, per client IP.
+- **Rate limits** — `slowapi`: `/predict` 30/min, `/stats` 60/min, and 240/min
+  on every other route (applied by `SlowAPIMiddleware`; until 2026-12-23 that
+  default wasn't enforced), per client IP.
 - **Postgres** listens on localhost only; the `realestate` role is a plain
   `LOGIN` role (no superuser) scoped to its own database.
 - **Scraper** only fetches `www.immowelt.de` — every request URL and redirect hop
-  is checked against an allowlist (no SSRF to link-local / metadata).
+  (robots.txt included) is checked against an allowlist before it is sent (no
+  SSRF to link-local / metadata).

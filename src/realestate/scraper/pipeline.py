@@ -14,7 +14,12 @@ from typing import Any
 
 from realestate.config import Settings, get_settings
 from realestate.db.models import ScrapeRun
-from realestate.db.repository import finish_scrape_run, start_scrape_run, upsert_listing
+from realestate.db.repository import (
+    abort_stale_runs,
+    finish_scrape_run,
+    start_scrape_run,
+    upsert_listing,
+)
 from realestate.db.session import session_scope
 from realestate.scraper.base import LayoutChanged, Source
 from realestate.scraper.client import BlockedError, ScrapeClient, ScrapeError
@@ -32,6 +37,7 @@ class ScrapeStats:
     price_changes: int = 0
     errors: list[str] = field(default_factory=list)
     first_block: dict[str, Any] | None = None
+    status: str = "running"
 
     def as_counts(self) -> dict[str, int]:
         return {
@@ -70,6 +76,8 @@ def run_scrape(
     )
 
     with session_scope() as session:
+        for stale in abort_stale_runs(session):
+            log.warning("scrape run #%d never finished (killed?); marked aborted", stale)
         run_id = start_scrape_run(session, cities, dry_run=dry_run).id
 
     status = "success"
@@ -87,15 +95,25 @@ def run_scrape(
             status, error = "blocked", str(exc)
             log.error("scrape blocked: %s", exc)
     except LayoutChanged as exc:
-        # stop at the first such page: every later page would fail the same way
+        # several pages in a row: every later page would fail the same way
         status, error = "failed", f"layout changed: {exc}"
         stats.errors.append(error)
         log.error("scrape stopped: %s", exc)
     except Exception as exc:
         status, error = "failed", str(exc)
         raise
+    except BaseException:
+        # Ctrl-C, or SIGTERM from systemd's timeout (the CLI turns it into
+        # SystemExit): recorded as such, not left looking like a success
+        status, error = "interrupted", "run was interrupted before it finished"
+        raise
     finally:
-        if status == "success" and stats.pages_fetched >= 3 and stats.exposes_seen == 0:
+        if status == "success" and stats.pages_fetched == 0:
+            # Nothing to scrape at all: discovery found no search pages, which
+            # is a blocked sitemap (it swallows the error) or a broken one.
+            status = "blocked" if any(e.get("blocked") for e in client.request_log) else "failed"
+            error = "no search pages fetched: discovery found nothing to scrape"
+        elif status == "success" and stats.pages_fetched >= 3 and stats.exposes_seen == 0:
             # pages loaded but nothing parsed out of any of them -> soft block
             status = "blocked"
             error = error or (
@@ -104,6 +122,7 @@ def run_scrape(
             )
         elif status == "success" and stats.errors:
             status = "partial"
+        stats.status = status
         diagnostics = _diagnostics(client.request_log, settings, cap)
         stats.first_block = diagnostics["first_block"]
         with session_scope() as session:
@@ -154,12 +173,19 @@ def _diagnostics(request_log: list[dict[str, Any]], settings: Settings, cap: int
 # second in a row, right after, is the IP being challenged.
 MAX_CONSECUTIVE_BLOCKED = 2
 
+# Pages in a row whose listing cards all fail to parse before the run stops as
+# a layout change. One such page can be an odd niche search (runs #31 and #33
+# lost a third of their pages to a single one); real markup changes hit every
+# page.
+MAX_CONSECUTIVE_UNPARSEABLE = 2
+
 
 def _run(
     client: ScrapeClient, source: Source, run_id: int, dry_run: bool, stats: ScrapeStats
 ) -> None:
     seen: set[str] = set()
     blocked_in_a_row = 0
+    unparseable_in_a_row = 0
 
     for task in source.discover(lambda url: client.get(url).text):
         try:
@@ -177,7 +203,18 @@ def _run(
         blocked_in_a_row = 0
         stats.pages_fetched += 1
 
-        for record in source.parse_listings(html, task):
+        try:
+            records = source.parse_listings(html, task)
+        except LayoutChanged as exc:
+            unparseable_in_a_row += 1
+            if unparseable_in_a_row >= MAX_CONSECUTIVE_UNPARSEABLE:
+                raise
+            stats.errors.append(f"search {task.url}: {exc} (skipped)")
+            log.warning("no parseable cards on %s; trying the next page", task.url)
+            continue
+        unparseable_in_a_row = 0
+
+        for record in records:
             if record["expose_id"] in seen:
                 continue
             seen.add(record["expose_id"])

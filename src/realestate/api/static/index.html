@@ -131,7 +131,7 @@
   .theme-toggle button + button { border-left: none; }
   .theme-toggle button.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
   .theme-toggle button:focus-visible { position: relative; z-index: 1; }
-  footer {
+  .colophon {
     text-align: center;
     color: var(--muted);
     font-size: 0.8rem;
@@ -139,7 +139,23 @@
     border-top: 1px solid var(--rule);
     padding-top: 16px;
   }
-  footer a { color: inherit; }
+  .colophon a { color: inherit; }
+  /* The same footer as every page on oganbayril.com */
+  .site-footer {
+    margin-top: 40px;
+    border-top: 2px solid var(--ink);
+    padding-block: 1rem;
+    font-size: 0.9rem;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 1.5rem;
+    justify-content: space-between;
+  }
+  .site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+  .site-footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--body); }
+  .site-footer a:hover { color: var(--accent); }
   @media (prefers-reduced-motion: no-preference) {
     button, a { transition: background-color 120ms ease, color 120ms ease, text-decoration-thickness 120ms ease; }
   }
@@ -173,6 +189,7 @@
     color: var(--ink);
   }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .row[hidden] { display: none; }
   /* Primary action: ink with paper text */
   #go {
     margin-top: 24px;
@@ -200,6 +217,9 @@
     color: var(--ink);
   }
   .price-sub { color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .range { margin-top: 16px; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.5; }
+  .range:empty { display: none; }
+  .range-hint { display: block; color: var(--muted); font-size: 0.85rem; }
   .note {
     margin-top: 18px;
     font-size: 0.85rem;
@@ -215,8 +235,8 @@
   .field-error:empty { display: none; }
   #error { display: none; color: var(--accent); font-size: 0.9rem; margin-top: 14px; }
   #error.show { display: block; }
-  /* Taller hit area for the footer links without changing the line spacing */
-  footer a { display: inline-block; padding: 12px 0; margin: -12px 0; }
+  /* Taller hit area for the colophon links without changing the line spacing */
+  .colophon a { display: inline-block; padding: 12px 0; margin: -12px 0; }
   @media (max-width: 520px) {
     h1 { font-size: 1.75rem; }
     .price { font-size: 2.4rem; }
@@ -242,13 +262,14 @@
     <label for="city">City</label>
     <!-- fallback list; replaced from /locations, which offers each city once the
          live model has learned from enough of its listings -->
-    <select id="city">
+    <select id="city" aria-describedby="city-err">
       <option value="berlin">Berlin</option>
       <option value="hamburg">Hamburg</option>
       <option value="muenchen">München</option>
       <option value="koeln">Köln</option>
       <option value="leipzig">Leipzig</option>
     </select>
+    <div class="field-error" id="city-err" role="alert"></div>
 
     <div class="row">
       <div>
@@ -282,6 +303,27 @@
       </div>
     </div>
 
+    <!-- shown only when the live model has learned to use them (see /model) -->
+    <div class="row" id="cardFacts" hidden>
+      <div>
+        <label for="condition">Condition <span class="hint">(optional)</span></label>
+        <select id="condition">
+          <option value="">— unknown —</option>
+          <option value="new_build">New build</option>
+          <option value="renovated">Renovated</option>
+          <option value="needs_renovation">Needs renovation</option>
+        </select>
+      </div>
+      <div>
+        <label for="rented">Rented out <span class="hint">(optional)</span></label>
+        <select id="rented">
+          <option value="">— unknown —</option>
+          <option value="false">No, vacant</option>
+          <option value="true">Yes, has a tenant</option>
+        </select>
+      </div>
+    </div>
+
     <label for="district">District <span class="hint">(optional)</span></label>
     <select id="district"><option value="">— any —</option></select>
 
@@ -295,14 +337,24 @@
   <div class="card" id="result">
     <div class="price" id="price">—</div>
     <div class="price-sub" id="priceSub"></div>
+    <div class="range" id="range"></div>
     <div class="note" id="note"></div>
   </div>
 
-  <footer>
+  <div class="colophon">
     Estimates are for demonstration only — not real valuation advice.
     See <a href="/model-card">how the model works</a>: what it learned from, how accurate it is, and its limits.<br>
     <a href="/docs">API docs</a> ·
     <a href="https://github.com/oganbayril/germany-real-estate-api">source on GitHub</a>
+  </div>
+
+  <footer class="site-footer">
+    <span>&copy; 2026 Ogan Bayril · <a href="https://oganbayril.com/projects">Part of oganbayril.com</a></span>
+    <ul>
+      <li><a href="https://github.com/oganbayril">GitHub</a></li>
+      <li><a href="https://www.linkedin.com/in/ogan-bayril" rel="me">LinkedIn</a></li>
+      <li><a href="https://oganbayril.com/contact">Contact</a></li>
+    </ul>
   </footer>
 </main>
 
@@ -386,6 +438,13 @@ fetch('/locations')
 
 $('city').addEventListener('change', refreshLocationOptions);
 
+// Each retrain decides whether condition and rented-out help; only ask for
+// them while the live model uses the answer.
+fetch('/model')
+  .then((r) => (r.ok ? r.json() : {}))
+  .then((m) => { $('cardFacts').hidden = !m.card_facts?.used; })
+  .catch(() => { /* stays hidden */ });
+
 // The API's field names, as a visitor would read them -- so an error says
 // "Living area must be at least 15 m²", not "living_area_sqm: Input should be...".
 const FIELDS = {
@@ -396,6 +455,8 @@ const FIELDS = {
   energy_efficiency_class: { input: 'energy', label: 'Energy class', unit: '' },
   district: { input: 'district', label: 'District', unit: '' },
   quarter: { input: 'quarter', label: 'Quarter', unit: '' },
+  condition: { input: 'condition', label: 'Condition', unit: '' },
+  is_rented: { input: 'rented', label: 'Rented out', unit: '' },
 };
 const BY_INPUT = Object.fromEntries(Object.values(FIELDS).map((f) => [f.input, f]));
 
@@ -457,6 +518,7 @@ function friendlyApiError(err) {
   if (err.type === 'greater_than_equal') message = label + ' must be at least ' + err.ctx?.ge + unit + '.';
   else if (err.type === 'less_than_equal') message = label + ' must be at most ' + err.ctx?.le + unit + '.';
   else if (err.type === 'missing') message = field?.missing ?? label + ' is required.';
+  else if (key === 'city') message = 'The model has no listings from this city yet.';
   else message = label + ': please check this value.';
   return { input: field?.input, message };
 }
@@ -465,8 +527,30 @@ for (const id of ['area', 'rooms', 'floor']) {
   $(id).addEventListener('input', () => clearFieldError(id));
 }
 
+$('city').addEventListener('change', () => clearFieldError('city'));
+
+// Place fields the live model never saw are left out of the estimate.
+const IGNORED_NAMES = { district: 'district', quarter: 'quarter', postal_code: 'postal code' };
+
+function resultNote(data) {
+  let note = 'Model ' + data.model_version;
+  if (data.typical_error_pct != null) {
+    note += ' — half of held-out flats like this were within ±' +
+      Math.round(data.typical_error_pct) + '% of their asking price.';
+  } else {
+    note += '.';
+  }
+  const ignored = (data.ignored ?? []).map((f) => IGNORED_NAMES[f]).filter(Boolean);
+  if (ignored.length) {
+    note += ' The model has no listings from the ' + ignored.join(' or ') +
+      ' you picked, so it priced the flat by the rest of the location instead.';
+  }
+  return note;
+}
+
 $('go').addEventListener('click', async () => {
   $('error').classList.remove('show');
+  clearFieldError('city');
   if (!checkForm()) {
     $('result').classList.remove('show');
     return;
@@ -480,6 +564,8 @@ $('go').addEventListener('click', async () => {
     energy_efficiency_class: $('energy').value || undefined,
     district: $('district').value || undefined,
     quarter: $('quarter').value || undefined,
+    condition: $('condition').value || undefined,
+    is_rented: $('rented').value ? $('rented').value === 'true' : undefined,
   };
 
   $('go').disabled = true;
@@ -511,8 +597,17 @@ $('go').addEventListener('click', async () => {
     $('priceSub').textContent = data.predicted_price_per_sqm_eur
       ? fmtEUR(data.predicted_price_per_sqm_eur) + ' / m²'
       : '';
-    $('note').textContent = 'Model ' + data.model_version +
-      ' — typically within ±' + Math.round(data.typical_error_pct) + '% on held-out data.';
+    const range = data.price_range;
+    $('range').innerHTML = '';
+    if (range) {
+      $('range').append('Likely asking price: ' + fmtEUR(range.low_eur) + ' – ' + fmtEUR(range.high_eur));
+      const hint = document.createElement('span');
+      hint.className = 'range-hint';
+      hint.textContent = 'Tested on the newest listings, ' + Math.round(range.level * 10) +
+        ' in 10 asking prices fell inside a range like this.';
+      $('range').append(hint);
+    }
+    $('note').textContent = resultNote(data);
     $('result').classList.add('show');
   } catch (err) {
     $('error').textContent = err.message;

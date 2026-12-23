@@ -8,12 +8,25 @@ request only needs to supply the raw listing fields.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 import pandas as pd
+import sklearn
+import xgboost
 
-from realestate.data.features import FEATURE_COLUMNS, build_feature_frame, target_to_price
+from realestate.data.features import (
+    CATEGORICAL_FEATURES,
+    FEATURE_COLUMNS,
+    build_feature_frame,
+    target_to_price,
+)
 from realestate.model import registry
+
+# feature column -> the request field it comes from
+_REQUEST_FIELD = {"district": "district", "quarter": "quarter", "postal_prefix": "postal_code"}
+# only some models use these (train.choose_card_facts)
+_CARD_FACT_FIELD = {"condition_ordinal": "condition", "is_rented": "is_rented"}
 
 
 @dataclass(frozen=True)
@@ -43,8 +56,70 @@ class PricePredictor:
     def metadata(self) -> dict:
         return self._artifact.metadata
 
+    # -- what the model knows ---------------------------------------------
+    @cached_property
+    def known_categories(self) -> dict[str, frozenset[str]]:
+        """Per location column, the values the fitted model has seen.
+
+        Anything else reaches the model as missing, so the API can say which
+        parts of a request were not used instead of pretending they were.
+        """
+        pre = self._artifact.pipeline.named_steps.get("pre")
+        cats = getattr(pre, "categories_", None)
+        if isinstance(cats, dict):  # CategoryCaster (native categories)
+            return {col: frozenset(map(str, values)) for col, values in cats.items()}
+        encoder = getattr(pre, "named_transformers_", {}).get("cat")
+        if encoder is not None:  # ColumnTransformer + OrdinalEncoder
+            columns = getattr(encoder, "feature_names_in_", CATEGORICAL_FEATURES)
+            return {
+                str(col): frozenset(str(v) for v in values if not pd.isna(v))
+                for col, values in zip(columns, encoder.categories_, strict=True)
+            }
+        return {}
+
+    @property
+    def cities(self) -> frozenset[str]:
+        """Cities the model learned from."""
+        if "city" in self.known_categories:
+            return self.known_categories["city"]
+        meta = self.metadata
+        return frozenset(meta.get("city_rows") or meta.get("cities") or ())
+
+    @property
+    def feature_columns(self) -> list[str]:
+        """What this model was fitted on, in order."""
+        return self.metadata.get("feature_columns") or FEATURE_COLUMNS
+
+    def unrecognised_fields(self, record: dict) -> list[str]:
+        """Request fields this model can't use: a place it has never seen a
+        listing in, or a card fact it wasn't trained on."""
+        columns = self.feature_columns
+        fields = [f for c, f in _CARD_FACT_FIELD.items() if f in record and c not in columns]
+        known = self.known_categories
+        if not known:
+            return fields
+        feats = build_feature_frame(pd.DataFrame([record]))
+        for column, field in _REQUEST_FIELD.items():
+            value = feats[column].iloc[0]
+            if column in known and not pd.isna(value) and str(value) not in known[column]:
+                fields.append(field)
+        return fields
+
+    def library_mismatches(self) -> dict[str, tuple[str, str]]:
+        """Libraries whose installed major.minor differs from the training run's:
+        ``{name: (trained_with, installed)}``."""
+        trained = self.metadata.get("versions") or {}
+        installed = {"scikit_learn": sklearn.__version__, "xgboost": xgboost.__version__}
+        out = {}
+        for lib, now in installed.items():
+            then = trained.get(lib)
+            if then and then.split(".")[:2] != now.split(".")[:2]:
+                out[lib] = (then, now)
+        return out
+
+    # -- scoring -------------------------------------------------------------
     def predict_prices(self, df: pd.DataFrame) -> np.ndarray:
-        feats = build_feature_frame(df)[FEATURE_COLUMNS]
+        feats = build_feature_frame(df)[self.feature_columns]
         return target_to_price(self._artifact.pipeline.predict(feats))
 
     def predict_one(self, record: dict) -> Prediction:

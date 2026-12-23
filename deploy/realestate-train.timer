@@ -2,7 +2,8 @@
 Description=Weekly retrain of the price model
 
 [Timer]
-# Saturday, after the week's scrapes have landed.
+# Saturday, the morning after the week's third and last scrape (Friday), so the
+# model that serves the next week has seen listings less than a day or so old.
 OnCalendar=Sat 04:00
 RandomizedDelaySec=1h
 Persistent=true

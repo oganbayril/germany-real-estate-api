@@ -10,7 +10,7 @@ $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
 
 # Mon + Thu; "start when available" so it catches up whenever the PC is next on
 # (per the same preference as the turkey-food-inflation local scraper).
-$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Thursday -At 4am
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Wednesday, Friday -At 4am
 
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
     -ExecutionTimeLimit (New-TimeSpan -Hours 2) -DontStopOnIdleEnd -RestartCount 1 -RestartInterval (New-TimeSpan -Minutes 30)

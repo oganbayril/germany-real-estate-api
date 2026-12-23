@@ -46,32 +46,55 @@ bot wall). Fields therefore come from the results cards only.
 Each training run reports two evaluations, in euro terms (predictions are
 exponentiated back from log price):
 
-- **CV:** 5-fold out-of-fold predictions on the 80% train split.
-- **Hold-out:** a 20% split the model never sees while fitting.
+- **Hold-out:** the newest 20 % of listings by the date they were first seen,
+  which the model never sees while fitting. Listings of a flat that is also
+  among the older 80 % (same city, address and rounded area: a relisting, or
+  two agents selling one flat) are left out of it, so none can be answered
+  from memory. This is the live model's real position: it prices flats listed
+  after its last retrain. Since 23 December 2026; before, it was a random
+  20 %. Data without dates (the bundled sample) falls back to a random split
+  that keeps each flat on one side. `/model` names the method as
+  `holdout_method` (`time` or `group`).
+- **CV:** 5-fold out-of-fold predictions on the older 80 %, with each flat's
+  listings kept in one fold. Used to pick the model type.
 
 Metrics: median absolute % error, MAPE, MAE, RMSE, median absolute error, and
 R² on both log and euro scale. They are saved with every artifact
 (`models/<timestamp>/metrics.json`) and served live at
 [/model](https://germany-real-estate.oganbayril.com/model), and the hold-out
-median % error is what `/predict` returns as `typical_error_pct` (the
-city-only one, below, for requests without location detail). They aren't
-copied here because the model retrains every week and this file would go stale.
+median % error for the kind of request is what `/predict` returns as
+`typical_error_pct`, next to a `price_range` (below). They aren't copied here
+because the model retrains every week and this file would go stale.
 
-A recent snapshot, to show the scale: model `2026-12-19T04-37-30Z`, 5,986 rows
-(4,788 train / 1,198 hold-out), hold-out median APE 12.5 %, MAPE 18.1 %,
-R² (log) 0.89, R² (euro) 0.84; city-only median APE 18.9 %. Read: roughly
-**half of predictions land within ~12.5 %** of the asking price when the
-quarter or postal code is known, ~19 % from the city alone. (At 1,197 rows
-and 5 cities in October these were 16.7 % and 20.1 %.) The gap between log-R² and euro-R² is the long right
-tail: a few large errors on expensive flats dominate the squared and absolute
-euro metrics.
+A snapshot, to show the scale: the current training run on 23 December 2026
+on the 21 December export (6,428 cleaned listings, 1,209 of them in the
+newest-listings hold-out):
 
-Hold-out is graded twice: on the listings as scraped, and again as **city-only
-requests** (`holdout_city_only` at `/model`: the same flats with district,
-quarter and postal code removed). The second is what the demo page sends unless
-a district or quarter is picked, and it is less precise (18.9 % median APE vs
-12.5 % for model `2026-12-19T04-37-30Z`). `/predict` returns that city-only figure as
-`typical_error_pct` when a request has no location detail.
+| request | median APE | 8 in 10 asking prices within |
+|---|---|---|
+| quarter or postal code, floor and energy class | 15.9 % | −27 % to +39 % of the estimate |
+| quarter, no floor or energy class | 18.6 % | −29 % to +42 % |
+| city only | 19.6 % | −29 % to +59 % |
+| city, size and rooms only | 23.1 % | −31 % to +66 % |
+
+Read: **half of estimates land within ~16 %** of the asking price when the
+quarter is known, ~20 % from the city alone. The same run scored 13.7 % and
+18.8 % in cross-validation on folds drawn at random: about two points of that
+is the market moving and new kinds of listings turning up, which a test on
+listings from the same weeks as the training data can't see. Until 19 December
+the headline came from such a random split (12.5 % and 18.9 % for model
+`2026-12-19T04-37-30Z`), so it flattered the model by about that much. The
+first retrain on the new split doesn't apply the "not worse than live" guard,
+since the two numbers aren't comparable; later ones do.
+
+Hold-out is graded once per kind of request the API takes: as scraped; with
+the postal code removed (`holdout_quarter`); with only a district
+(`holdout_district_only`, on the ~18 % of listings that name one); with
+nothing below the city (`holdout_city_only`, what the demo sends unless a
+place is picked); and each again without floor and energy class
+(`_no_details`). `/predict` quotes the grade matching the request. The
+district-only grade is measured on a different and much smaller set (159
+listings in the snapshot, 22.8 %), so it isn't comparable with the rows above.
 
 Why it's graded separately: every scraped listing has a postal code and nearly
 all a quarter (only ~18 % name a district), so a model fit on them alone never sees a request without them. Up to
@@ -85,10 +108,34 @@ it does know. Cost: hold-out error on fully located listings rose from ~16 % to
 ~17.5 %, and differences between districts within a city come out flatter than
 the raw data shows.
 
+### Price ranges (since 23 December 2026)
+
+`/predict` returns a range next to the estimate: the 10th and 90th
+percentiles of log(asking ÷ estimate) on the hold-out, for the grade that
+matches the request, applied to the estimate (`metrics.ranges` at `/model`).
+It is one width per kind of request, measured on the newest listings, so it
+already carries the drift between training and use.
+
+Checked by replaying a deployment: trained on the 5,785 listings first seen
+up to 17 December, then scored the 589 first seen after that.
+
+- **The quoted error held up:** 16.9 % median APE quoted at training, 16.2 %
+  on the later listings (19.3 % against 20.6 % quoted for city-only).
+- **The 80 % ranges held 78-81 %** of the later asking prices, depending on the
+  kind of request.
+- **Ranges per city were tried and dropped.** With 20-150 hold-out listings a
+  city they were too noisy: 75-76 % coverage overall, 50 % in Düsseldorf.
+- **36 % of located estimates were within 10 %** of the asking price and 22 %
+  were more than 30 % off; from the city alone, 28 % and 31 %.
+
+So the demo shows the range under the estimate: on its own, a single number
+that is more than 30 % off for one flat in five reads as more certain than it
+is.
+
 ### How good is that?
 
 Checked on 21 December 2026 by refitting the live setup on 6,428 listings
-(5-fold CV unless noted):
+(5-fold CV unless noted; before the no-details training below):
 
 | test | median APE (located) | median APE (city only) |
 |---|---|---|
@@ -97,9 +144,10 @@ Checked on 21 December 2026 by refitting the live setup on 6,428 listings
 | trained on the oldest 80 %, tested on the newest 20 % | 14.9 % | 19.4 % |
 | no model: postcode's median price per m² x area | 18.2 % | - |
 
-- About 40 % of located estimates land within 10 %, and 67 % within 20 %.
+- About 40 % of located estimates land within 10 % on random folds (36 % on
+  newer listings, above), and 67 % within 20 %.
 - Near-duplicate listings aren't what makes the score. The newest-20 % test is
-  the closest to real use, so ~15 % is the cautious figure to quote.
+  the closest to real use, and is what training reports since 23 December.
 - **A district without a quarter is only slightly better than the city alone:**
   ~16.5 %, against ~13 % with a quarter. Retrains since then grade it
   separately (`holdout_district_only`, on hold-out listings that name a
@@ -129,8 +177,61 @@ three seeds, median APE:
 
 It costs half a point on fully described listings to gain 1.5 on the requests
 visitors are more likely to send. Every hold-out grade now has a `_no_details`
-twin, and `/predict` quotes it when a request has no energy class. Snapshots
-above this date are from the earlier training.
+twin, and `/predict` quotes it when a request has no energy class. The
+21 December table above is from the earlier training; the 23 December
+snapshot includes these copies.
+
+### What would make it better (23 December 2026)
+
+- **More of the same listings: little.** Training on a growing share of the
+  data, tested on the same grouped hold-out (mean of three splits):
+
+  | listings trained on | 1,000 | 1,800 | 2,600 | 3,600 | 4,400 | 5,100 |
+  |---|---|---|---|---|---|---|
+  | median APE, located | 17.5 % | 15.9 % | 15.2 % | 14.4 % | 14.0 % | 13.9 % |
+  | median APE, city only | 20.0 % | 19.2 % | 19.0 % | 18.9 % | 19.0 % | 19.0 % |
+
+  City-only has been flat since ~2,000 listings and located gains under half a
+  point per 1,000 now. Scraping faster mainly keeps the data current.
+- **Tuning and extra location features: nothing clear.** Depth 4 or 6, a
+  slower learning rate, `min_child_weight` 10, stronger regularisation of the
+  categories, the full 5-digit postcode as a category, postcode coordinates
+  (GeoNames), and total floors with a top-floor flag were each within ±0.5
+  points of the current model on grouped splits. The floors pair gained ~1
+  point on the newest-listings test only, so it's worth a retest once the
+  repaired floors (21 December) make up more of the data.
+- **What the cards say but the model couldn't use** is the likelier gain. Of
+  those facts, condition and rented out are now tested at every retrain (next
+  section); building year and balcony are stored but not tried yet.
+
+### Condition and rented out (tested at every retrain)
+
+Some cards say whether a flat is a new build, renovated or in need of work, and
+whether it is rented out. The scraper can read that since 21 December 2026, but
+no stored listing had it on 23 December, so whether it helps was unknown.
+Rather than assume it does, each retrain (`choose_card_facts` in
+`model/train.py`) cross-validates the chosen model type with and without the
+two, on the same folds, and uses them only if:
+
+- at least 1,000 training listings mention one;
+- the median error on those listings drops by at least 1 point (once in use:
+  as long as it doesn't rise, so the demo's fields don't come and go); and
+- requests that leave them out lose at most half a point. As with the energy
+  class, the model trains on copies without them for that reason.
+
+The rule was tried on the real listings with made-up facts. Random ones were
+turned down five times out of five; ones that moved prices by 15-20 % were
+picked up (18.1 % to 15.2 % on the listings that mention one); an effect a third
+that size was turned down, so a small real gain would be missed. The hold-out is
+the newest listings and the 1,000 must be among the older 80 %, so expect a
+first real verdict some weeks after the new scraper is deployed.
+
+Every published figure and price range is for requests without these facts,
+even when the model uses them. `holdout_card_facts` and
+`holdout_card_facts_hidden` grade the same listings with and without. The API
+takes `condition` and `is_rented` already and lists them under `ignored` until
+the live model uses them; the demo shows the two fields only then. `/model`
+gives the latest verdict as `card_facts`.
 
 ## Model selection
 
@@ -289,14 +390,15 @@ Re-run with `realestate-compare-models`.
 - **Floor was mostly missing until 21 December 2026.** The scraper read "3.
   Geschoss" but not "Geschoss 2/5" or "EG", so only 34 % of listings had a floor
   and none were marked ground floor. Repaired from the stored card line: 70 %.
-- **Thin features.** No year built, condition, heating type, or amenities — those
-  live on detail pages the scraper doesn't fetch. Two identical-on-paper flats in
+- **Thin features.** No year built, heating type, or amenities, and condition only
+  where a card mentions it — the rest is on detail pages the scraper doesn't fetch. Two identical-on-paper flats in
   very different states get the same prediction. Since 21 December 2026 the
   scraper stores what the cards do reveal (new build or renovated, building
-  year, rented out, balcony, parking, commission-free); the model doesn't use
-  it yet, until enough listings have it to test whether it helps.
-- **No calibrated uncertainty.** `typical_error_pct` is just the hold-out median
-  APE, offered as a rough ± guide, not a prediction interval.
+  year, rented out, balcony, parking, commission-free); condition and
+  rented out are used once a retrain shows they help, the rest isn't yet.
+- **Ranges are right on average, not per flat.** The 80 % range is one width
+  per kind of request, measured on the newest listings. It doesn't widen for an
+  unusual flat, and per city it can hold noticeably more or less than 8 in 10.
 - **Intended use:** a portfolio demonstration of an end-to-end ML system
   (scrape → store → train → serve → deploy). **Not** for valuation, lending, or
   any real financial decision.
@@ -309,6 +411,9 @@ scrape failed or the dataset is below `RE_MIN_TRAIN_ROWS`. It also won't replace
 the live model with one whose hold-out median error, as scraped or city-only, is
 more than `RE_MAX_ERROR_REGRESSION_PTS` (default 3) percentage points worse; the margin
 absorbs the week-to-week wobble from the hold-out split changing as data grows,
-so it only catches a real regression (e.g. a bad scrape). On success it
+so it only catches a real regression (e.g. a bad scrape). The comparison is
+skipped when the live model was graded on a different kind of hold-out
+(`holdout_method`), as on the first retrain after 23 December. On success it
 restarts the API so the new artifact (`models/<timestamp>/`) is picked up. Each
-artifact ships its own `metrics.json` and `metadata.json`.
+artifact ships its own `metrics.json` and `metadata.json`; the 12 newest are
+kept, plus the live one if it is older (after a rollback).

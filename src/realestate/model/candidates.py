@@ -128,7 +128,9 @@ class Candidate:
             pre.set_output(transform="pandas")
         steps: list[tuple[str, Any]] = [("pre", pre)]
         if self.needs_imputation:
-            steps.append(("impute", SimpleImputer(strategy="median")))
+            # pandas out, so a per-m2 model after it can still find living_area_sqm
+            imputer = SimpleImputer(strategy="median").set_output(transform="pandas")
+            steps.append(("impute", imputer))
         model = self.make_estimator()
         steps.append(("model", PerSqmRegressor(model) if self.per_sqm else model))
         return Pipeline(steps)

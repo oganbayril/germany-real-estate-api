@@ -48,7 +48,8 @@ def wired_scope(monkeypatch: pytest.MonkeyPatch):
             self._s.close()
 
     monkeypatch.setattr("realestate.db.session.session_scope", _Scope)
-    return factory
+    yield factory
+    engine.dispose()  # StaticPool's one connection, or it is left for gc to close
 
 
 def _seed_listings(session: Session, n: int = 60) -> None:
@@ -86,10 +87,15 @@ def test_load_frame_can_be_told_to_train_after_blocked_scrape(
     assert len(_load_frame(from_sample=False, allow_blocked_scrape=True)) > 0
 
 
-def test_load_frame_ok_after_successful_scrape(wired_scope: sessionmaker[Session]) -> None:
+@pytest.mark.parametrize("status", ["success", "partial", "interrupted"])
+def test_load_frame_ok_after_a_scrape_that_kept_its_listings(
+    wired_scope: sessionmaker[Session], status: str
+) -> None:
     with wired_scope() as s:
         _seed_listings(s)
-        s.add(ScrapeRun(status="success", finished_at=utcnow(), cities=["berlin"]))
+        s.add(ScrapeRun(status=status, finished_at=utcnow(), cities=["berlin"]))
+        # killed long ago and marked aborted: never finished, so not "the latest"
+        s.add(ScrapeRun(status="aborted", cities=["berlin"]))
         s.commit()
 
     df = _load_frame(from_sample=False)

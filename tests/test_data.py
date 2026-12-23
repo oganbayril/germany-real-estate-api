@@ -6,8 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from realestate.data.clean import DEFAULT_BOUNDS, clean
+from realestate.data.clean import DEFAULT_BOUNDS, LISTING_COLUMNS, clean
 from realestate.data.features import (
+    CARD_FACT_FEATURES,
     CATEGORICAL_FEATURES,
     FEATURE_COLUMNS,
     TARGET,
@@ -84,7 +85,7 @@ def test_default_bounds_are_sane() -> None:
 # -- features ---------------------------------------------------------
 def test_feature_frame_has_exact_contract() -> None:
     out = build_feature_frame(pd.DataFrame([_raw()]))
-    assert list(out.columns) == [*FEATURE_COLUMNS, TARGET]
+    assert list(out.columns) == [*FEATURE_COLUMNS, *CARD_FACT_FEATURES, TARGET]
     for col in CATEGORICAL_FEATURES:
         assert isinstance(out[col].dtype, pd.CategoricalDtype)
 
@@ -137,7 +138,25 @@ def test_single_row_inference_path_has_no_target() -> None:
     payload = {k: v for k, v in _raw().items() if k != "price_eur"}
     out = build_feature_frame(pd.DataFrame([payload]))
     assert TARGET not in out.columns
-    assert list(out.columns) == FEATURE_COLUMNS
+    assert list(out.columns) == [*FEATURE_COLUMNS, *CARD_FACT_FEATURES]
+
+
+def test_card_facts_keep_not_mentioned_apart_from_no() -> None:
+    df = pd.DataFrame(
+        [
+            _raw(condition="needs_renovation", is_rented=True),
+            _raw(condition="first_occupancy", is_rented=False),
+            _raw(condition=None, is_rented=None),
+        ]
+    )
+    out = build_feature_frame(df)
+    assert out["condition_ordinal"].tolist()[:2] == [0, 2]
+    assert out["is_rented"].tolist()[:2] == [1, 0]
+    assert out[CARD_FACT_FEATURES].iloc[2].isna().all()
+
+
+def test_card_facts_are_loaded_from_the_database() -> None:
+    assert {"condition", "is_rented"} <= set(LISTING_COLUMNS)
 
 
 def test_target_round_trip() -> None:

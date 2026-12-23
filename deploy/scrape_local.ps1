@@ -1,9 +1,10 @@
 # Run the Immowelt scrape from this PC and write into the VPS Postgres.
 #
-# Immowelt's DataDome blocks the VPS's datacenter IP (it serves stripped pages
-# then 403s), so the scraper runs from a residential connection instead. This
-# opens an SSH tunnel to the VPS Postgres, runs `realestate-scrape run`, and
-# closes the tunnel. Register it with register_scrape_task.ps1, or run by hand.
+# Fallback only: the scrape runs on the VPS itself (realestate-scrape.timer) --
+# the early blocks there turned out to be pacing, not the datacenter IP. Use
+# this if the VPS does start getting blocked: it opens an SSH tunnel to the VPS
+# Postgres, runs `realestate-scrape run` from this connection, and closes the
+# tunnel. Register it with register_scrape_task.ps1, or run by hand.
 
 [CmdletBinding()]
 param(

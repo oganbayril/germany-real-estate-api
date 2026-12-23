@@ -56,16 +56,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _cmd_run(args: argparse.Namespace) -> int:
-    from realestate.scraper.pipeline import run_scrape
+# run outcomes the timer should see as a failed unit (``systemctl --failed``,
+# OnFailure=); "partial" still saved listings, so it counts as done
+_FAILED_STATUSES = frozenset({"blocked", "failed", "interrupted"})
 
-    stats = run_scrape(
+
+def _stop_on_sigterm() -> None:
+    """``systemctl stop`` sends SIGTERM, which by default kills Python without
+    unwinding, leaving the run "running" forever. Raise SystemExit instead so
+    the pipeline records it as interrupted and closes its connections."""
+    import signal
+
+    def _raise(signum: int, frame: object) -> None:  # noqa: ARG001
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _raise)
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from realestate.scraper import pipeline
+
+    _stop_on_sigterm()
+    stats = pipeline.run_scrape(
         cities=args.cities,
         max_search_urls_per_city=args.max_searches,
         dry_run=args.dry_run,
     )
     summary = (
-        f"pages={stats.pages_fetched} exposes={stats.exposes_seen} "
+        f"status={stats.status} pages={stats.pages_fetched} exposes={stats.exposes_seen} "
         f"new={stats.listings_new} updated={stats.listings_updated} "
         f"price_changes={stats.price_changes} errors={len(stats.errors)}"
     )
@@ -78,10 +96,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.email:
         from realestate.notify import send_email
 
-        subject = "scrape had errors" if stats.errors else "scrape ok"
+        if stats.status in _FAILED_STATUSES:
+            subject = f"scrape {stats.status}"
+        else:
+            subject = "scrape had errors" if stats.errors else "scrape ok"
         body = summary + ("\n\n" + "\n".join(stats.errors[:20]) if stats.errors else "")
         send_email(subject, body)
-    return 0
+    return 1 if stats.status in _FAILED_STATUSES else 0
 
 
 def _describe_block(block: dict) -> str:

@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://www.immowelt.de"
 SITEMAP_INDEX = f"{BASE_URL}/sitemaps/sitemap_index.xml"
 _POOL_PER_CITY = 80  # search URLs kept per city in the discovery cache
+_INCOMPLETE_CACHE_AGE = timedelta(days=1)  # see _load_pool
 
 # our canonical city slug -> the slug Immowelt uses in URLs (see realestate.cities)
 CITY_TO_IMMOWELT = {c.slug: c.immowelt_slug for c in CITIES.values()}
@@ -92,8 +93,9 @@ class ImmoweltSource:
         """
         pool = self._load_pool()
         if pool is None:
-            pool = self._build_pool(fetch)
-            self._save_pool(pool)
+            pool, complete = self._build_pool(fetch)
+            if pool:
+                self._save_pool(pool, complete=complete)
 
         by_city: dict[str, list[str]] = {}
         for city, url in pool:
@@ -110,7 +112,11 @@ class ImmoweltSource:
             built_at = datetime.fromisoformat(data["built_at"])
         except (OSError, KeyError, ValueError):
             return None
-        if datetime.now(UTC) - built_at > self._cache_max_age:
+        # A walk that a failed fetch cut short is only kept for a day: long
+        # enough not to re-walk on every run, short enough that a blocked
+        # sitemap doesn't thin the pool for the whole cache age.
+        max_age = self._cache_max_age if data.get("complete", True) else _INCOMPLETE_CACHE_AGE
+        if datetime.now(UTC) - built_at > max_age:
             log.info("discovery cache is stale; rebuilding from sitemaps")
             return None
         # _fetchable also filters caches built before a segment was skipped
@@ -127,7 +133,7 @@ class ImmoweltSource:
             log.info("discovery cache hit: %d urls (built %s)", len(pool), data["built_at"][:10])
         return pool or None
 
-    def _save_pool(self, pool: list[tuple[str, str]]) -> None:
+    def _save_pool(self, pool: list[tuple[str, str]], *, complete: bool = True) -> None:
         try:
             self._cache_path.parent.mkdir(parents=True, exist_ok=True)
             self._cache_path.write_text(
@@ -135,6 +141,7 @@ class ImmoweltSource:
                     {
                         "built_at": datetime.now(UTC).isoformat(),
                         "cities": sorted(self.cities),
+                        "complete": complete,
                         "urls": [list(p) for p in pool],
                     }
                 ),
@@ -143,14 +150,15 @@ class ImmoweltSource:
         except OSError as exc:
             log.warning("could not write discovery cache %s: %s", self._cache_path, exc)
 
-    def _build_pool(self, fetch: Fetcher) -> list[tuple[str, str]]:
-        """Walk the sitemaps, spreading the pool across the filter slices they expose."""
+    def _build_pool(self, fetch: Fetcher) -> tuple[list[tuple[str, str]], bool]:
+        """Walk the sitemaps, spreading the pool across the filter slices they
+        expose. Returns the pool and whether every sitemap it needed loaded."""
         wanted = {CITY_TO_IMMOWELT[c] for c in self.cities}
         try:
             index_xml = fetch(SITEMAP_INDEX)
         except Exception as exc:  # noqa: BLE001 - discovery failure is non-fatal
             log.error("could not fetch sitemap index: %s", exc)
-            return []
+            return [], False
 
         sub_sitemaps = [
             loc for loc in _LOC_RE.findall(index_xml) if "_APARTMENT_" in loc and "RENT" not in loc
@@ -159,6 +167,7 @@ class ImmoweltSource:
         per_city = dict.fromkeys(wanted, 0)
         seen: set[str] = set()
         pool: list[tuple[str, str]] = []
+        complete = True
         for sub_url in sub_sitemaps:
             if all(n >= _POOL_PER_CITY for n in per_city.values()):
                 break
@@ -166,6 +175,7 @@ class ImmoweltSource:
                 sub_xml = fetch(sub_url)
             except Exception as exc:  # noqa: BLE001
                 log.warning("skipping sub-sitemap %s: %s", sub_url, exc)
+                complete = False
                 continue
             taken = dict.fromkeys(wanted, 0)
             for url in _LOC_RE.findall(sub_xml):
@@ -187,7 +197,7 @@ class ImmoweltSource:
                     _IMMOWELT_TO_CITY[slug],
                     slug,
                 )
-        return pool
+        return pool, complete
 
     # -- parsing ----------------------------------------------------------
     def parse_listings(self, html: str, task: SearchTask) -> list[Record]:
@@ -234,7 +244,7 @@ def _card_record(card: LexborNode, task: SearchTask) -> Record | None:
     if is_city_name(district, task.city):
         district = None  # "Quarter, City (plz)" address: there is no district segment
 
-    return {
+    record = {
         "expose_id": expose_id,
         "url": f"{BASE_URL}/expose/{expose_id}",
         "city": task.city,
@@ -263,6 +273,10 @@ def _card_record(card: LexborNode, task: SearchTask) -> Record | None:
             snippet=_tid_text(card, "cardmfe-description-text-test-id"),
         ),
     }
+    # A field this card doesn't show is unknown, not empty: leave it out, so
+    # seeing the listing again can't erase a floor or energy class an earlier
+    # card showed (the upsert writes every key it is given).
+    return {key: value for key, value in record.items() if value is not None}
 
 
 def _is_project_card(card: LexborNode) -> bool:
@@ -335,14 +349,16 @@ def _split_address(text: str | None) -> tuple[str | None, str | None]:
     postal = _search1(r"\((\d{5})\)", text)
     without_postal = re.sub(r"\s*\(\d{5}\)\s*$", "", text).strip(" ,")
     # district = last comma-separated segment (the others are street / quarter)
-    district = without_postal.split(",")[-1].strip() or None if without_postal else None
+    district = without_postal.split(",")[-1].strip() or None
     return district, postal
 
 
 def _energy_class(text: str | None) -> str | None:
     if not text:
         return None
-    match = re.search(r"\b([A-H][+]?)\b", text)
+    # Not a trailing \b: after "+" there is no word boundary, so "A+" would
+    # backtrack and come out as "A".
+    match = re.search(r"\b([A-H]\+?)(?!\w)", text)
     return match.group(1) if match else None
 
 

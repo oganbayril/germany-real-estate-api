@@ -28,8 +28,10 @@ LISTING_COLUMNS = (
     "floor",
     "energy_efficiency_class",
     "property_type",
+    "condition",
+    "is_rented",
     "address",
-    "listing_status",
+    "first_seen_at",
 )
 
 
@@ -47,11 +49,19 @@ class CleanBounds:
 DEFAULT_BOUNDS = CleanBounds()
 
 
-def load_listings(session: Session, *, active_only: bool = True) -> pd.DataFrame:
-    """Read listings into a DataFrame (one row per expose)."""
-    stmt = select(*(getattr(Listing, name) for name in LISTING_COLUMNS))
-    if active_only:
-        stmt = stmt.where(Listing.listing_status == "active")
+def load_listings(session: Session) -> pd.DataFrame:
+    """Read every listing into a DataFrame (one row per expose), oldest first.
+
+    No "active only" filter: a scrape samples a slice of the search pages, so a
+    listing missing from recent runs can't be told apart from one that simply
+    wasn't sampled (only ~30% of listings are ever seen twice). Every listing
+    is a real asking price from when it was seen.
+
+    Oldest first, so de-duplication in ``clean`` keeps a flat's first listing.
+    """
+    stmt = select(*(getattr(Listing, name) for name in LISTING_COLUMNS)).order_by(
+        Listing.first_seen_at, Listing.id
+    )
     rows = session.execute(stmt).all()
     return pd.DataFrame(rows, columns=list(LISTING_COLUMNS))
 
@@ -74,7 +84,9 @@ def clean(df: pd.DataFrame, *, bounds: CleanBounds = DEFAULT_BOUNDS) -> pd.DataF
     out = _within(out, "rooms", bounds.rooms, keep_na=True)
     out = _within(out, "floor", bounds.floor, keep_na=True)
 
-    # 4. same flat listed more than once -> keep the first occurrence
+    # 4. same flat listed more than once at the same price -> keep the first
+    # listing (a relisting at a *new* price stays: training keeps such twins on
+    # one side of the hold-out instead, see train.listing_groups)
     out = out.drop_duplicates(subset=["address", "price_eur", "living_area_sqm"], keep="first")
 
     return out.reset_index(drop=True)

@@ -13,11 +13,17 @@ import argparse
 import logging
 
 import pandas as pd
-from sklearn.model_selection import train_test_split
 
 from realestate.data.features import FEATURE_COLUMNS, TARGET, build_feature_frame
 from realestate.model.candidates import CANDIDATES
-from realestate.model.train import LOCATION_DROPOUT, _blank, _fit, _metrics
+from realestate.model.train import (
+    LOCATION_DROPOUT,
+    _blank,
+    _fit,
+    _metrics,
+    listing_groups,
+    split_holdout,
+)
 
 log = logging.getLogger(__name__)
 
@@ -25,12 +31,19 @@ log = logging.getLogger(__name__)
 def compare_models(
     df: pd.DataFrame, *, test_size: float = 0.2, seed: int = 42
 ) -> dict[str, dict[str, dict[str, float]]]:
-    """Fit every candidate on the same train split, score on the same holdout,
-    as scraped (``holdout``) and as city-only requests (``holdout_city_only``)."""
+    """Fit every candidate on the same train split, score on the same holdout
+    the weekly retrain uses (``train.split_holdout``), as scraped (``holdout``)
+    and as city-only requests (``holdout_city_only``)."""
     feats = build_feature_frame(df).dropna(subset=[TARGET])
     x = feats[FEATURE_COLUMNS]
     y = feats[TARGET].to_numpy()
-    x_tr, x_te, y_tr, y_te = train_test_split(x, y, test_size=test_size, random_state=seed)
+    rows = df.loc[feats.index]
+    train_pos, test_pos, method = split_holdout(
+        rows, listing_groups(rows).to_numpy(), test_size=test_size, seed=seed
+    )
+    log.info("%s hold-out of %d listings", method, len(test_pos))
+    x_tr, x_te = x.iloc[train_pos], x.iloc[test_pos]
+    y_tr, y_te = y[train_pos], y[test_pos]
     x_te_city_only = _blank(x_te, LOCATION_DROPOUT[-1])
 
     results = {}

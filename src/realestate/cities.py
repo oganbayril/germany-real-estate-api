@@ -41,3 +41,25 @@ CITIES: dict[str, City] = {
 def city_name(slug: str) -> str:
     city = CITIES.get(slug)
     return city.name if city else slug.title()
+
+
+_UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+
+def fold(text: str) -> str:
+    """Lower-case with umlauts spelled out: "München" -> "muenchen"."""
+    return text.strip().lower().translate(_UMLAUTS)
+
+
+# every spelling a request may reasonably use -> our slug
+_SPELLINGS = {
+    spelling: c.slug
+    for c in CITIES.values()
+    for spelling in (c.slug, fold(c.name), fold(c.name).replace(" ", "-"), c.immowelt_slug)
+}
+
+
+def resolve_city(text: str) -> str | None:
+    """Our slug for a city as a person might write it ("Berlin", "München",
+    "Muenchen", "Frankfurt am Main"), or None if it isn't one we know."""
+    return _SPELLINGS.get(fold(text))

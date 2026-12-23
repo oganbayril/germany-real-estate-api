@@ -116,12 +116,27 @@ def test_allowed_hosts_rejects_cross_host_redirect(httpx_mock: HTTPXMock) -> Non
         status_code=302,
         headers={"location": "http://169.254.169.254/"},
     )
-    httpx_mock.add_response(url="http://169.254.169.254/", status_code=200, text="secrets")
     with (
         _client(allowed_hosts=frozenset({"site.test"})) as client,
         pytest.raises(ScrapeError, match="off-allowlist"),
     ):
         client.get("https://site.test/x")
+    # refused before it was sent, not after the response came back
+    assert httpx_mock.get_requests(url="http://169.254.169.254/") == []
+
+
+def test_allowed_hosts_covers_a_redirected_robots_fetch(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://site.test/robots.txt",
+        status_code=301,
+        headers={"location": "http://169.254.169.254/robots.txt"},
+    )
+    with (
+        _client(allowed_hosts=frozenset({"site.test"})) as client,
+        pytest.raises(ScrapeError, match="off-allowlist"),
+    ):
+        client.get("https://site.test/x")
+    assert httpx_mock.get_requests(url="http://169.254.169.254/robots.txt") == []
 
 
 def test_request_log_records_block_details(httpx_mock: HTTPXMock) -> None:

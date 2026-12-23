@@ -85,20 +85,26 @@ def _tmp_model_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(registry, "_models_root", lambda: tmp_path)
 
 
+EXPECTED_METRICS = {
+    "cv",
+    "cv_city_only",
+    "holdout",
+    "holdout_no_details",
+    "holdout_quarter",
+    "holdout_quarter_no_details",
+    "holdout_city_only",
+    "holdout_city_only_no_details",
+    "holdout_district_only",
+    "holdout_district_only_no_details",
+    "ranges",  # not a grade: the price range per grade
+}
+
+
 # -- training ---------------------------------------------------------
 def test_train_model_reports_reasonable_metrics(synthetic_listings: pd.DataFrame) -> None:
     result = train_model(synthetic_listings, seed=0)
 
-    assert set(result.metrics) == {
-        "cv",
-        "cv_city_only",
-        "holdout",
-        "holdout_no_details",
-        "holdout_city_only",
-        "holdout_city_only_no_details",
-        "holdout_district_only",
-        "holdout_district_only_no_details",
-    }
+    assert set(result.metrics) == EXPECTED_METRICS
     holdout = result.metrics["holdout"]
     # the synthetic signal is strong -> the model should be well within 25% MAPE
     assert holdout["mape_pct"] < 25
@@ -142,6 +148,19 @@ def test_registry_latest_pointer(synthetic_listings: pd.DataFrame) -> None:
     registry.save(result.pipeline, metrics={}, metadata={}, version="2020-01-01T00-00-00Z")
     registry.save(result.pipeline, metrics={}, metadata={}, version="2026-01-01T00-00-00Z")
     assert registry.latest_version() == "2026-01-01T00-00-00Z"
+
+
+def test_prune_keeps_the_newest_and_the_live_version(synthetic_listings: pd.DataFrame) -> None:
+    result = train_model(synthetic_listings, seed=0)
+    versions = [f"2026-0{m}-01T00-00-00Z" for m in range(1, 6)]
+    for version in versions:
+        registry.save(result.pipeline, metrics={}, metadata={}, version=version)
+    # rolled back to the oldest one
+    (registry._models_root() / "latest.txt").write_text(versions[0], encoding="utf-8")
+
+    assert registry.prune(keep=2) == versions[1:3]
+    assert registry.list_versions() == [versions[0], *versions[3:]]
+    assert registry.latest_version() == versions[0]
 
 
 def test_load_without_any_model_raises() -> None:
@@ -195,6 +214,80 @@ def test_guard_blocks_city_only_regression() -> None:
     new = {"holdout": {"median_ape_pct": 15.0}, "holdout_city_only": {"median_ape_pct": 20.5}}
     with pytest.raises(TrainingBlocked, match="city-only"):
         check_not_worse(new, max_regression_pts=3.0)
+
+
+def test_guard_does_not_compare_differently_chosen_holdouts() -> None:
+    # The newest-listings hold-out reads ~2 pts worse than the old random one for
+    # the same model; the first retrain under it must not be blocked for that.
+    _live_model(12.5)  # no holdout_method recorded: a random split
+    check_not_worse(_new(16.1), max_regression_pts=3.0, holdout_method="time")
+    _live_model(12.5, holdout_method="time")
+    with pytest.raises(TrainingBlocked):
+        check_not_worse(_new(16.1), max_regression_pts=3.0, holdout_method="time")
+
+
+# -- a hold-out that means what it says -----------------------------------------
+def _dated(df: pd.DataFrame) -> pd.DataFrame:
+    """With first-seen dates and, like real cards, an address per flat."""
+    out = df.copy()
+    out["first_seen_at"] = pd.date_range("2026-09-01", periods=len(out), freq="h", tz="UTC")
+    out["address"] = [f"Str. {i}, Quarter {i % 5}, District (10115)" for i in range(len(out))]
+    return out
+
+
+def test_holdout_is_the_newest_listings_when_dates_are_known(
+    synthetic_listings: pd.DataFrame,
+) -> None:
+    df = _dated(synthetic_listings)
+    groups = train_mod.listing_groups(df).to_numpy()
+    train, test, method = train_mod.split_holdout(df, groups, test_size=0.2, seed=0)
+    assert method == "time"
+    assert df["first_seen_at"].iloc[test].min() > df["first_seen_at"].iloc[train].max()
+    assert not set(groups[train]) & set(groups[test])
+
+    result = train_model(df, seed=0)
+    assert result.metadata["holdout_method"] == "time"
+
+
+def test_a_relisted_flat_never_sits_on_both_sides(synthetic_listings: pd.DataFrame) -> None:
+    # the same flat listed again later at a new price
+    df = _dated(synthetic_listings)
+    first = df.iloc[0]
+    relisting = first.copy()
+    relisting["expose_id"] = "relisted"
+    relisting["price_eur"] = first["price_eur"] * 0.95
+    relisting["first_seen_at"] = df["first_seen_at"].max() + pd.Timedelta(days=1)
+    df = pd.concat([df, relisting.to_frame().T], ignore_index=True).infer_objects()
+
+    groups = train_mod.listing_groups(df).to_numpy()
+    train, test, _ = train_mod.split_holdout(df, groups, test_size=0.2, seed=0)
+    newest = len(df) - 1
+    assert 0 in train
+    assert newest not in test  # dropped: it would grade the model on a flat it learned
+
+
+def test_without_dates_the_split_still_keeps_each_flat_on_one_side(
+    synthetic_listings: pd.DataFrame,
+) -> None:
+    groups = train_mod.listing_groups(synthetic_listings).to_numpy()
+    train, test, method = train_mod.split_holdout(synthetic_listings, groups, test_size=0.2, seed=0)
+    assert method == "group"
+    assert not set(groups[train]) & set(groups[test])
+
+
+def test_price_ranges_are_measured_on_the_holdout(synthetic_listings: pd.DataFrame) -> None:
+    result = train_model(_dated(synthetic_listings), seed=0)
+    ranges = result.metrics["ranges"]
+    assert set(ranges) == EXPECTED_METRICS - {"cv", "cv_city_only", "ranges"}
+    for grade, band in ranges.items():
+        assert band["level"] == train_mod.RANGE_LEVEL
+        assert band["log_low"] < 0 < band["log_high"], grade
+        assert band["n"] == result.metrics[grade]["n"]
+    # knowing less about the flat means a wider range
+    city_only, located = ranges["holdout_city_only"], ranges["holdout"]
+    assert (city_only["log_high"] - city_only["log_low"]) > (
+        located["log_high"] - located["log_low"]
+    )
 
 
 # -- automatic model selection -------------------------------------------
@@ -266,16 +359,7 @@ def test_train_model_chooses_between_all_candidates(synthetic_listings: pd.DataF
     assert meta["model_label"] == CANDIDATES[meta["model_type"]].label
     # the price is a non-linear city x area interaction: a tree model must win
     assert meta["model_type"] != "linear_regression"
-    assert set(result.metrics) == {
-        "cv",
-        "cv_city_only",
-        "holdout",
-        "holdout_no_details",
-        "holdout_city_only",
-        "holdout_city_only_no_details",
-        "holdout_district_only",
-        "holdout_district_only_no_details",
-    }
+    assert set(result.metrics) == EXPECTED_METRICS
     assert sum(meta["city_rows"].values()) == meta["n_rows_total"]
 
 
@@ -465,3 +549,120 @@ def _target(df: pd.DataFrame) -> np.ndarray:
     from realestate.data.features import TARGET, build_feature_frame
 
     return build_feature_frame(df)[TARGET].to_numpy()
+
+
+# -- condition and rented out: used only when a retrain shows they help ---------
+def _with_card_facts(df: pd.DataFrame, *, effect: float) -> pd.DataFrame:
+    """Half the listings say new build or needs work; ``effect`` is how far that
+    moves the log price either way."""
+    rng = np.random.default_rng(3)
+    out = _dated(df)
+    condition = rng.choice(["new_build", "needs_renovation"], len(out)).astype(object)
+    condition[rng.random(len(out)) < 0.5] = None
+    out["condition"] = condition
+    out["is_rented"] = None
+    sign = pd.Series(condition).map({"new_build": 1.0, "needs_renovation": -1.0}).fillna(0.0)
+    out["price_eur"] = out["price_eur"] * np.exp(effect * sign.to_numpy(dtype=float))
+    return out
+
+
+def test_card_facts_wait_for_enough_listings(synthetic_listings: pd.DataFrame) -> None:
+    result = train_model(_with_card_facts(synthetic_listings, effect=0.3), seed=0)
+    assert result.metadata["card_facts"]["used"] is False
+    assert "not used yet" in result.metadata["card_facts"]["reason"]
+    assert "condition_ordinal" not in result.metadata["feature_columns"]
+
+
+def test_card_facts_that_say_nothing_about_price_are_turned_down(
+    synthetic_listings: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(train_mod, "MIN_CARD_FACT_ROWS", 50)
+    result = train_model(_with_card_facts(synthetic_listings, effect=0.0), seed=0)
+    assert result.metadata["card_facts"]["used"] is False
+    assert "condition_ordinal" not in result.metadata["feature_columns"]
+
+
+def test_card_facts_that_help_are_used_and_never_flatter_the_grades(
+    synthetic_listings: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(train_mod, "MIN_CARD_FACT_ROWS", 50)
+    monkeypatch.setattr(train_mod, "MIN_DISTRICT_ONLY_ROWS", 20)
+    # 400 rows are few for leaving facts out to cost nothing; that half of the
+    # rule has its own test below
+    monkeypatch.setattr(train_mod, "CARD_FACT_MAX_COST_PTS", 5.0)
+    df = _with_card_facts(synthetic_listings, effect=0.3)
+    result = train_model(df, seed=0)
+    assert result.metadata["card_facts"]["used"] is True
+
+    m = result.metrics
+    given, hidden = m["holdout_card_facts"], m["holdout_card_facts_hidden"]
+    assert given["median_ape_pct"] < hidden["median_ape_pct"] - 5
+    # the headline is what a request without them gets
+    assert m["holdout"]["median_ape_pct"] > given["median_ape_pct"]
+
+    registry.save(result.pipeline, metrics=m, metadata=result.metadata)
+    assert train_mod.live_uses_card_facts() is True
+    predictor = PricePredictor.load()
+    flat = {"city": "berlin", "living_area_sqm": 80.0, "rooms": 3.0}
+    new, plain, old = (
+        predictor.predict_one({**flat, **extra}).price_eur
+        for extra in ({"condition": "new_build"}, {}, {"condition": "needs_renovation"})
+    )
+    assert new > plain > old
+    assert predictor.unrecognised_fields({**flat, "condition": "new_build"}) == []
+
+
+def test_card_facts_are_turned_down_when_requests_without_them_suffer(
+    synthetic_listings: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(train_mod, "MIN_CARD_FACT_ROWS", 50)
+    monkeypatch.setattr(train_mod, "CARD_FACT_MAX_COST_PTS", -100.0)  # any cost is too much
+    result = train_model(_with_card_facts(synthetic_listings, effect=0.3), seed=0)
+    assert result.metadata["card_facts"]["cv_error_with_pct"] is not None
+    assert result.metadata["card_facts"]["used"] is False
+
+
+# -- realestate-train entrypoint -----------------------------------------------
+def _capture_email(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "realestate.notify.send_email",
+        lambda subject, body, **_: sent.append((subject, body)),
+    )
+    return sent
+
+
+def test_train_command_saves_reports_and_emails(
+    monkeypatch: pytest.MonkeyPatch, synthetic_listings: pd.DataFrame
+) -> None:
+    sent = _capture_email(monkeypatch)
+    monkeypatch.setattr(train_mod, "_load_frame", lambda *_, **__: synthetic_listings)
+
+    assert train_mod.main(["--email"]) == 0
+    assert registry.latest_version() is not None
+    assert sent[0][0].startswith("retrained")
+    assert "hold-out median APE" in sent[0][1]
+
+
+def test_train_command_reports_a_skipped_retrain(
+    monkeypatch: pytest.MonkeyPatch, synthetic_listings: pd.DataFrame
+) -> None:
+    sent = _capture_email(monkeypatch)
+    monkeypatch.setattr(train_mod, "_load_frame", lambda *_, **__: synthetic_listings.head(20))
+
+    assert train_mod.main(["--email"]) == 1  # under the row floor
+    assert registry.latest_version() is None
+    assert sent[0][0] == "retrain skipped"
+
+
+def test_train_command_emails_an_unexpected_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _capture_email(monkeypatch)
+
+    def db_down(*_: object, **__: object) -> pd.DataFrame:
+        raise ConnectionError("could not connect to server")
+
+    monkeypatch.setattr(train_mod, "_load_frame", db_down)
+
+    with pytest.raises(ConnectionError):
+        train_mod.main(["--email"])
+    assert sent == [("retrain failed", "ConnectionError: could not connect to server")]

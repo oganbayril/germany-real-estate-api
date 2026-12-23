@@ -118,7 +118,7 @@
   .theme-toggle button + button { border-left: none; }
   .theme-toggle button.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
   .theme-toggle button:focus-visible { position: relative; z-index: 1; }
-  footer {
+  .colophon {
     text-align: center;
     color: var(--muted);
     font-size: 0.8rem;
@@ -126,7 +126,25 @@
     border-top: 1px solid var(--rule);
     padding-top: 16px;
   }
-  footer a { color: inherit; }
+  .colophon a { color: inherit; }
+  /* The same footer as every page on oganbayril.com */
+  .site-footer {
+    margin-top: 40px;
+    border-top: 2px solid var(--ink);
+    padding-block: 1rem;
+    font-size: 0.9rem;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 1.5rem;
+    justify-content: space-between;
+  }
+  .site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+  .site-footer li { padding: 0; }
+  .site-footer li::before { content: none; }
+  .site-footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--body); }
+  .site-footer a:hover { color: var(--accent); }
   @media (prefers-reduced-motion: no-preference) {
     button, a { transition: background-color 120ms ease, color 120ms ease, text-decoration-thickness 120ms ease; }
   }
@@ -186,8 +204,8 @@
   .cols .cant li { color: var(--ink); }
   code { font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; font-size: 0.85em; color: var(--ink); }
   #unavailable.show { display: block; }
-  footer { margin-top: 8px; }
-  footer a { display: inline-block; padding: 12px 0; margin: -12px 0; }
+  .colophon { margin-top: 8px; }
+  .colophon a { display: inline-block; padding: 12px 0; margin: -12px 0; }
   @media (max-width: 520px) {
     h1 { font-size: 1.75rem; }
     .facts, .cols { grid-template-columns: 1fr; }
@@ -249,6 +267,16 @@
       energy class. It is one of the stronger clues to a flat's price, so
       leaving it out makes an estimate noticeably less precise<span id="noDetails"></span>.
     </p>
+    <p id="rangeNote" hidden>
+      Because one number hides all of that, the estimator also shows a
+      <strong>likely range</strong>: tested on the newest listings,
+      <span id="rangeShare">8 in 10</span> asking prices fell inside it. For a flat
+      with a known quarter it runs from about <strong id="rangeLow">—</strong> to
+      <strong id="rangeHigh">—</strong> around the estimate<span id="rangeCity"></span>.
+      It reaches further above the estimate than below because misses scale with
+      the price: a flat listed a third above the estimate is as far off as one
+      listed a quarter below it.
+    </p>
     <p class="muted" id="testNote">
       How these numbers are measured: a test copy of the model learns from most
       of the listings and is graded on the rest, which it has never seen. The
@@ -283,12 +311,13 @@
           <li>Number of rooms</li>
           <li>Floor</li>
           <li>Energy efficiency class</li>
+          <li class="cardFactsUsed" hidden>Condition, and whether it is rented out</li>
         </ul>
       </div>
       <div class="cant">
         <h3>Can't see</h3>
         <ul class="no">
-          <li>Condition or renovation</li>
+          <li id="cantSeeCondition">Condition or renovation</li>
           <li>Year built</li>
           <li>Balcony, lift, garden, parking</li>
           <li>View, light, noise</li>
@@ -296,7 +325,11 @@
         </ul>
       </div>
     </div>
-    <p class="muted" style="margin-top:14px">
+    <p class="muted cardFactsUsed" style="margin-top:14px" hidden>
+      Condition and being rented out are new, and count only when you fill them
+      in. The accuracy figures above are for estimates without them.
+    </p>
+    <p class="muted" id="lookIdentical" style="margin-top:14px">
       So two flats that look identical on paper get the same estimate, even if
       one is freshly renovated and the other needs a new kitchen.
     </p>
@@ -306,7 +339,7 @@
     <h2>Where the data comes from</h2>
     <p>
       Apartments listed <strong>for sale</strong> on immowelt.de, collected
-      automatically from the public search results a couple of times a week.
+      automatically from the public search results three times a week.
     </p>
     <p>
       The model predicts the <strong>asking price</strong> — what the seller
@@ -347,9 +380,18 @@
     </p>
   </div>
 
-  <footer>
+  <div class="colophon">
     <a href="/">Price estimator</a> ·
     <a href="https://github.com/oganbayril/germany-real-estate-api">source on GitHub</a>
+  </div>
+
+  <footer class="site-footer">
+    <span>&copy; 2026 Ogan Bayril · <a href="https://oganbayril.com/projects">Part of oganbayril.com</a></span>
+    <ul>
+      <li><a href="https://github.com/oganbayril">GitHub</a></li>
+      <li><a href="https://www.linkedin.com/in/ogan-bayril" rel="me">LinkedIn</a></li>
+      <li><a href="https://oganbayril.com/contact">Contact</a></li>
+    </ul>
   </footer>
 </main>
 
@@ -411,17 +453,47 @@ function render(m) {
       '% with a quarter, and ±' + Math.round(bare) + '% from city, size and rooms alone';
   }
   const districtOnly = m.metrics?.holdout_district_only?.median_ape_pct;
-  if (districtOnly != null) {
+  // Graded on the few listings that state a district, a different (and much
+  // smaller) set than the rest, so its figure can come out above the city-only
+  // one; only quote it when it reads the way the sentence says.
+  if (districtOnly != null && (cityOnly == null || districtOnly < cityOnly)) {
     $('districtOnly').textContent = ' (±' + Math.round(districtOnly) + '%)';
   }
   if (holdout.mape_pct != null) $('meanPct').textContent = Math.round(holdout.mape_pct) + '%';
+  // signed, with a real minus sign
+  const pctOff = (log) => {
+    const pct = Math.round((Math.exp(log) - 1) * 100);
+    return (pct < 0 ? '\u2212' : '+') + Math.abs(pct) + '%';
+  };
+  const band = m.metrics?.ranges?.holdout;
+  if (band) {
+    $('rangeShare').textContent = Math.round(band.level * 10) + ' in 10';
+    $('rangeLow').textContent = pctOff(band.log_low);
+    $('rangeHigh').textContent = pctOff(band.log_high);
+    const cityBand = m.metrics?.ranges?.holdout_city_only;
+    if (cityBand) {
+      $('rangeCity').textContent = ', and ' + pctOff(cityBand.log_low) + ' to ' +
+        pctOff(cityBand.log_high) + ' from the city alone';
+    }
+    $('rangeNote').hidden = false;
+  }
   // The graded copy is fit on the train split only; the deployed model is refit
   // on every row (see model/train.py), so n_rows_total really is what it learned from.
   if (holdout.n && m.n_rows_total) {
-    $('testNote').textContent = 'How these numbers are measured: a test copy of the model learned from ' +
-      fmtInt(m.n_rows_total - holdout.n) + ' of the listings and was graded on the other ' +
-      fmtInt(holdout.n) + ', which it had never seen. The live model was then retrained on all ' +
-      fmtInt(m.n_rows_total) + ', so it has learned from slightly more than the version that was tested.';
+    const graded = m.holdout_method === 'time'
+      ? 'learned from the older listings and was graded on the ' + fmtInt(holdout.n) +
+        ' newest, which it had never seen: the same position the live model is in when it ' +
+        'prices a flat listed after its last retrain.'
+      : 'learned from most of the listings and was graded on ' + fmtInt(holdout.n) +
+        ' others, which it had never seen.';
+    $('testNote').textContent = 'How these numbers are measured: a test copy of the model ' + graded +
+      ' The live model was then retrained on all ' + fmtInt(m.n_rows_total) +
+      ' listings, so it has learned from slightly more than the version that was tested.';
+  }
+  if (m.card_facts?.used) {
+    document.querySelectorAll('.cardFactsUsed').forEach((el) => { el.hidden = false; });
+    $('cantSeeCondition').hidden = true;
+    $('lookIdentical').hidden = true;
   }
   if (m.version) $('version').textContent = m.version;
   if (m.model_label) $('modelLabel').textContent = m.model_label;

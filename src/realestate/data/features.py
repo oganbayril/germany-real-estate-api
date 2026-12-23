@@ -12,6 +12,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from realestate.cities import fold
+
 TARGET = "price_log"
 
 NUMERIC_FEATURES = [
@@ -34,13 +36,27 @@ CATEGORICAL_FEATURES = [
 ]
 FEATURE_COLUMNS = NUMERIC_FEATURES + FLAG_FEATURES + CATEGORICAL_FEATURES
 
+# What some result cards say beyond that (scraper/card_details.py). Always
+# computed, but a model only uses them once a retrain has shown they help
+# (model/train.py, choose_card_facts). Missing means "not mentioned".
+CARD_FACT_FEATURES = ["condition_ordinal", "is_rented"]
+
+# Worst -> best. A first occupancy is a new build or as good as one.
+_CONDITION_ORDINAL = {
+    "needs_renovation": 0,
+    "renovated": 1,
+    "new_build": 2,
+    "first_occupancy": 2,
+}
+
 # Energy certificate classes, worst -> best. Missing -> NaN + a flag.
 ENERGY_CLASSES = ["H", "G", "F", "E", "D", "C", "B", "A", "A+"]
 _ENERGY_ORDINAL = {cls: i for i, cls in enumerate(ENERGY_CLASSES)}
 
 
 def build_feature_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """Return a new frame with exactly ``FEATURE_COLUMNS`` (+ ``TARGET`` if price is present)."""
+    """Return a new frame with exactly ``FEATURE_COLUMNS`` + ``CARD_FACT_FEATURES``
+    (+ ``TARGET`` if price is present)."""
     out = pd.DataFrame(index=df.index)
 
     area = _numeric(df, "living_area_sqm")
@@ -65,6 +81,9 @@ def build_feature_frame(df: pd.DataFrame) -> pd.DataFrame:
     out["quarter"] = _as_category(_resolve_quarter(df), df.index)
     out["postal_prefix"] = _as_category(_postal_prefix(df.get("postal_code"), df.index), df.index)
 
+    out["condition_ordinal"] = _mapped(df, "condition", _CONDITION_ORDINAL)
+    out["is_rented"] = _mapped(df, "is_rented", {True: 1, False: 0})
+
     if "price_eur" in df.columns:
         price = pd.to_numeric(df["price_eur"], errors="coerce")
         out[TARGET] = np.log(price.where(price > 0))
@@ -81,6 +100,12 @@ def _numeric(df: pd.DataFrame, column: str) -> pd.Series:
     if column not in df.columns:
         return pd.Series(np.nan, index=df.index, dtype="float64")
     return pd.to_numeric(df[column], errors="coerce")
+
+
+def _mapped(df: pd.DataFrame, column: str, codes: dict) -> pd.Series:
+    if column not in df.columns:
+        return pd.Series(np.nan, index=df.index, dtype="float64")
+    return df[column].astype("object").map(codes).astype("float64")
 
 
 def _as_category(series: pd.Series | None, index: pd.Index) -> pd.Series:
@@ -105,9 +130,6 @@ def _resolve_quarter(df: pd.DataFrame) -> pd.Series:
     return parsed
 
 
-_UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
-
-
 def is_city_name(name: object, city: str) -> bool:
     """Whether ``name`` is just the city itself ("Köln" for city ``koeln``).
 
@@ -117,7 +139,7 @@ def is_city_name(name: object, city: str) -> bool:
     """
     if not isinstance(name, str):
         return False
-    return name.strip().lower().translate(_UMLAUTS) == city.strip().lower().translate(_UMLAUTS)
+    return fold(name) == fold(city)
 
 
 def quarter_from_address(value: object) -> str | None:

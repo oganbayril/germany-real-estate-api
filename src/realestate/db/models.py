@@ -92,7 +92,10 @@ class Listing(TimestampMixin, Base):
     commission_free: Mapped[bool | None] = mapped_column(Boolean)
     built_before_1950: Mapped[bool | None] = mapped_column(Boolean)
 
-    # Lifecycle
+    # Lifecycle. listing_status is always "active": runs sample a slice of the
+    # search pages, so "not seen lately" can't tell a sold flat from one that
+    # wasn't sampled, and nothing marks listings inactive. last_seen_at is the
+    # honest signal (see /stats).
     listing_status: Mapped[str] = mapped_column(String(16), default="active")
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

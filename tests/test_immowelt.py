@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy.orm import Session
 
 from realestate.scraper.base import SearchTask
 from realestate.scraper.immowelt import ImmoweltSource
@@ -90,6 +91,49 @@ def test_discover_rebuilds_when_cache_stale(tmp_path: Path) -> None:
     src = ImmoweltSource(cities=["berlin"], max_search_urls_per_city=3, cache_path=cache)
     list(src.discover(lambda u: (calls.append(u), pages[u])[1]))
     assert calls  # stale -> re-walked
+
+
+def test_a_walk_cut_short_is_kept_for_a_day_not_the_full_cache_age(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from realestate.scraper.client import BlockedError
+
+    cache = tmp_path / "c.json"
+    pages = _sitemaps(["berlin"], per=8)
+    broken = "https://www.immowelt.de/sitemaps/BUY_APARTMENT_3/s_1.xml"
+
+    def fetch(url: str) -> str:
+        if url == broken:
+            raise BlockedError("403")
+        return pages[url]
+
+    src = ImmoweltSource(cities=["berlin"], cache_path=cache, cache_max_age_days=30)
+    assert list(src.discover(fetch))  # still scrapes what it found
+    data = json.loads(cache.read_text("utf-8"))
+    assert data["complete"] is False
+
+    # a few hours later the thin pool is reused ...
+    data["built_at"] = (datetime.now(UTC) - timedelta(hours=6)).isoformat()
+    cache.write_text(json.dumps(data), "utf-8")
+    calls: list[str] = []
+    list(src.discover(lambda u: (calls.append(u), pages[u])[1]))
+    assert calls == []
+    # ... but after a day it is re-walked, not kept for the 30-day cache age
+    data["built_at"] = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+    cache.write_text(json.dumps(data), "utf-8")
+    list(src.discover(lambda u: (calls.append(u), pages[u])[1]))
+    assert broken in calls
+    assert json.loads(cache.read_text("utf-8"))["complete"] is True
+
+
+def test_a_blocked_sitemap_index_is_not_cached(tmp_path: Path) -> None:
+    cache = tmp_path / "c.json"
+
+    def fetch(url: str) -> str:
+        raise RuntimeError("403")
+
+    assert list(ImmoweltSource(cities=["berlin"], cache_path=cache).discover(fetch)) == []
+    assert not cache.exists()  # the next run tries again instead of reading an empty pool
 
 
 def test_discover_handles_multi_word_city_slugs(tmp_path: Path) -> None:
@@ -208,13 +252,55 @@ def test_parse_listings_2026_10_layout(source: ImmoweltSource) -> None:
     assert first["rooms"] == 3
     assert first["floor"] == 3
     assert first["postal_code"] == "10785"
-    # "Tiergarten, Berlin (10785)": no district segment, so no district
-    assert first["district"] is None
-    assert first["energy_efficiency_class"] is None
+    # "Tiergarten, Berlin (10785)": no district segment, so no district; unknown
+    # fields are left out of the record rather than sent as None
+    assert "district" not in first
+    assert "energy_efficiency_class" not in first
 
     second = by_id["9d16279f-9e09-4d46-b31b-9adb51dba7c2"]
     assert second["living_area_sqm"] == pytest.approx(92.5)
     assert second["energy_efficiency_class"] == "D"
+
+
+def test_seeing_a_listing_again_keeps_what_an_earlier_card_showed(
+    source: ImmoweltSource, db_session: Session
+) -> None:
+    from realestate.db.models import Listing
+    from realestate.db.repository import upsert_listing
+
+    html = (FIXTURES / "search_berlin_2026-10.html").read_text(encoding="utf-8")
+    task = SearchTask(url="u", city="berlin")
+    full = {r["expose_id"]: r for r in source.parse_listings(html, task)}
+    listing_id = "9d16279f-9e09-4d46-b31b-9adb51dba7c2"
+    upsert_listing(db_session, full[listing_id])
+
+    # the same card, seen later, shows no energy class
+    later = source.parse_listings(
+        html.replace('font-weight="bold">D</text>', 'font-weight="bold"></text>'), task
+    )
+    again = next(r for r in later if r["expose_id"] == listing_id)
+    assert "energy_efficiency_class" not in again
+    upsert_listing(db_session, again)
+
+    assert db_session.query(Listing).one().energy_efficiency_class == "D"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A+", "A+"),  # was parsed as "A": the best class merged into the next one
+        ("A", "A"),
+        ("D", "D"),
+        ("Energieeffizienzklasse A+", "A+"),
+        ("Klasse: B (Bedarf)", "B"),
+        ("Bedarf", None),
+        (None, None),
+    ],
+)
+def test_energy_class_parsing(text: str | None, expected: str | None) -> None:
+    from realestate.scraper.immowelt import _energy_class
+
+    assert _energy_class(text) == expected
 
 
 def test_card_details_are_stored_but_not_the_advert_text(source: ImmoweltSource) -> None:

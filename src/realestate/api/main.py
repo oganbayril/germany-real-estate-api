@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
+import time
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -20,6 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -33,11 +37,13 @@ from realestate.api.schemas import (
     ModelInfoResponse,
     PredictRequest,
     PredictResponse,
+    PriceRange,
     PriceSummary,
     StatsResponse,
 )
 from realestate.cities import city_name
 from realestate.config import get_settings
+from realestate.data.clean import DEFAULT_BOUNDS
 from realestate.data.features import ENERGY_CLASSES, is_city_name, quarter_from_address
 from realestate.db.models import Listing, ScrapeRun
 from realestate.db.session import session_scope
@@ -47,23 +53,50 @@ log = logging.getLogger(__name__)
 
 PredictorDep = Annotated[PricePredictor, Depends(get_predictor)]
 
+# Per client IP (uvicorn takes it from Caddy's X-Forwarded-For). Routes with
+# their own @limiter.limit use that; every other route gets the default, which
+# only the middleware below applies -- without it the default did nothing.
 limiter = Limiter(key_func=get_remote_address, default_limits=["240/minute"])
+
+
+def _load_predictor() -> PricePredictor | None:
+    """The live model, or None -- never an exception.
+
+    A model that can't be loaded (no artifact yet, a truncated file, or one
+    pickled by a scikit-learn/xgboost too far from the installed one after a
+    dependency bump) must not take the demo page and /health down with it:
+    the app serves everything else and /predict answers 503.
+    """
+    try:
+        predictor = PricePredictor.load()
+    except FileNotFoundError:
+        log.warning("no trained model found; /predict will return 503")
+        return None
+    except Exception:
+        log.exception("model artifact failed to load; /predict will return 503")
+        return None
+    for lib, trained_with in predictor.library_mismatches().items():
+        log.warning(
+            "model %s was trained with %s %s but %s is installed; retrain to be safe",
+            predictor.version,
+            lib,
+            trained_with[0],
+            trained_with[1],
+        )
+    log.info("loaded model version %s", predictor.version)
+    return predictor
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    try:
-        app.state.predictor = PricePredictor.load()
-        log.info("loaded model version %s", app.state.predictor.version)
-    except FileNotFoundError:
-        app.state.predictor = None
-        log.warning("no trained model found; /predict will return 503")
+    app.state.predictor = _load_predictor()
     yield
 
 
 app = FastAPI(title="Germany Real-Estate Price API", version=__version__, lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
 
 _STATIC = Path(__file__).parent / "static"
 # LinkedIn and other crawlers cache og:image by URL and don't re-fetch it even
@@ -138,8 +171,8 @@ def font(name: str) -> FileResponse:
 # HEAD too: uptime monitors (e.g. UptimeRobot) check with HEAD by default, and a
 # GET-only route answers 405. The server drops the body for HEAD responses.
 @app.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse)
-def health() -> HealthResponse:
-    predictor: PricePredictor | None = getattr(app.state, "predictor", None)
+def health(request: Request) -> HealthResponse:
+    predictor: PricePredictor | None = getattr(request.app.state, "predictor", None)
     return HealthResponse(
         status="ok",
         model_loaded=predictor is not None,
@@ -147,37 +180,83 @@ def health() -> HealthResponse:
     )
 
 
-def _grade_for(body: PredictRequest, metrics: dict) -> dict:
-    """The hold-out grade matching how much the request says about the flat.
+def _grade_name(record: dict, metrics: dict) -> str:
+    """The hold-out grade matching how much the request tells the model.
 
-    A district alone says little more than the city, so a model without that
-    grade (older, or too few such listings) quotes the city-only one. Without an
-    energy class -- a much stronger clue than the floor -- the ``_no_details``
-    grade applies, where the model has it.
+    ``record`` is what the model actually uses -- fields naming a place it has
+    never seen are already gone. The demo page has no postal-code field, so a
+    quarter alone gets the quarter grade (postal code removed), not the as-
+    scraped one. A district alone says little more than the city, so a model
+    without that grade (older, or too few such listings) quotes the city-only
+    one. Without an energy class -- a much stronger clue than the floor -- the
+    ``_no_details`` grade applies, where the model has it.
     """
-    if body.postal_code or body.quarter:
+    if record.get("postal_code"):
         names = ["holdout"]
-    elif body.district:
+    elif record.get("quarter"):
+        names = ["holdout_quarter", "holdout"]
+    elif record.get("district"):
         names = ["holdout_district_only", "holdout_city_only", "holdout"]
     else:
         names = ["holdout_city_only", "holdout"]
     name = next((n for n in names if metrics.get(n)), "holdout")
-    grade = metrics.get(name) or {}
-    if body.energy_efficiency_class in ENERGY_CLASSES:
-        return grade
-    return metrics.get(f"{name}_no_details") or grade
+    if record.get("energy_efficiency_class") in ENERGY_CLASSES:
+        return name
+    detailed = f"{name}_no_details"
+    return detailed if metrics.get(detailed) else name
+
+
+def _price_range(price: float, grade: str, metrics: dict) -> PriceRange | None:
+    """``price`` widened to the range that held the hold-out's asking prices
+    for requests like this one (models from before ranges have none)."""
+    band = (metrics.get("ranges") or {}).get(grade)
+    if not band:
+        return None
+    return PriceRange(
+        low_eur=round(price * math.exp(band["log_low"]), -3),
+        high_eur=round(price * math.exp(band["log_high"]), -3),
+        level=band["level"],
+    )
+
+
+def _unknown_city(city: str, known: frozenset[str]) -> HTTPException:
+    # same shape as FastAPI's own validation errors, so clients (the demo
+    # page included) can show it on the field
+    return HTTPException(
+        status_code=422,
+        detail=[
+            {
+                "type": "value_error",
+                "loc": ["body", "city"],
+                "msg": f"no listings from {city!r}; known cities: {', '.join(sorted(known))}",
+                "input": city,
+            }
+        ],
+    )
 
 
 @app.post("/predict", response_model=PredictResponse)
 @limiter.limit("30/minute")
 def predict(request: Request, body: PredictRequest, predictor: PredictorDep) -> PredictResponse:
-    result = predictor.predict_one(body.model_dump(exclude_none=True))
-    grade = _grade_for(body, predictor.metrics)
+    record = body.model_dump(exclude_none=True)
+    known = predictor.cities
+    if known and record["city"] not in known:
+        # A city the model never saw has no fallback: city is never left out
+        # in training, so it would be priced off an arbitrary branch.
+        raise _unknown_city(record["city"], known)
+    ignored = predictor.unrecognised_fields(record)
+    for field in ignored:
+        del record[field]
+
+    result = predictor.predict_one(record)
+    grade = _grade_name(record, predictor.metrics)
     return PredictResponse(
         predicted_price_eur=result.price_eur,
         predicted_price_per_sqm_eur=result.price_per_sqm_eur,
         model_version=result.model_version,
-        typical_error_pct=grade.get("median_ape_pct"),
+        price_range=_price_range(result.price_eur, grade, predictor.metrics),
+        typical_error_pct=(predictor.metrics.get(grade) or {}).get("median_ape_pct"),
+        ignored=ignored,
     )
 
 
@@ -205,35 +284,39 @@ def _offered_cities(predictor: PricePredictor | None, rows_in_db: dict[str, int]
     return sorted(counts, key=lambda c: (-counts[c], c))
 
 
-@app.get("/locations", response_model=dict[str, CityLocations])
-@limiter.limit("60/minute")
-def locations(request: Request) -> dict[str, CityLocations]:
-    """The cities the demo page offers, with the real district/quarter values
-    seen in each -- so a request can only ever name a place the model actually
-    knows about, instead of free text."""
+# The place lists change only when a scrape lands or a new model loads, but
+# building them reads every listing: build once per model and keep it a while.
+_LOCATIONS_TTL_S = 600.0
+_locations_cache: dict[str | None, tuple[float, dict[str, CityLocations]]] = {}
+
+
+def _build_locations(predictor: PricePredictor | None) -> dict[str, CityLocations]:
     with session_scope() as session:
-        rows = session.execute(
-            select(Listing.city, Listing.district, Listing.address).where(
-                Listing.listing_status == "active"
-            )
-        ).all()
+        rows = session.execute(select(Listing.city, Listing.district, Listing.address)).all()
+
+    # Only places the live model has listings from: anything else would reach
+    # it as missing, and the demo would quote an error for detail it ignored.
+    known = predictor.known_categories if predictor else {}
+    known_districts = known.get("district")
+    known_quarters = known.get("quarter")
 
     districts: dict[str, set[str]] = defaultdict(set)
     quarters: dict[str, set[str]] = defaultdict(set)
+    rows_in_db: dict[str, int] = defaultdict(int)
     for city, district, address in rows:
+        rows_in_db[city] += 1
         # rows stored before the scraper dropped city-name "districts" still
         # carry them; never offer "Berlin" as a district of Berlin
-        if district and not is_city_name(district, city):
+        if (
+            district
+            and not is_city_name(district, city)
+            and (known_districts is None or district in known_districts)
+        ):
             districts[city].add(district)
         quarter = quarter_from_address(address)
-        if quarter:
+        if quarter and (known_quarters is None or quarter in known_quarters):
             quarters[city].add(quarter)
 
-    rows_in_db: dict[str, int] = defaultdict(int)
-    for city, _, _ in rows:
-        rows_in_db[city] += 1
-
-    predictor: PricePredictor | None = getattr(request.app.state, "predictor", None)
     return {
         city: CityLocations(
             name=city_name(city),
@@ -242,6 +325,23 @@ def locations(request: Request) -> dict[str, CityLocations]:
         )
         for city in _offered_cities(predictor, rows_in_db)
     }
+
+
+@app.get("/locations", response_model=dict[str, CityLocations])
+@limiter.limit("60/minute")
+def locations(request: Request) -> dict[str, CityLocations]:
+    """The cities the demo page offers, with the real district/quarter values
+    the live model learned from in each -- so a request can only ever name a
+    place the model actually knows about, instead of free text."""
+    predictor: PricePredictor | None = getattr(request.app.state, "predictor", None)
+    key = predictor.version if predictor else None
+    cached = _locations_cache.get(key)
+    now = time.monotonic()
+    if cached is None or now - cached[0] > _LOCATIONS_TTL_S:
+        _locations_cache.clear()
+        cached = (now, _build_locations(predictor))
+        _locations_cache[key] = cached
+    return cached[1]
 
 
 @app.get("/model", response_model=ModelInfoResponse)
@@ -257,6 +357,8 @@ def model_info(predictor: PredictorDep) -> ModelInfoResponse:
         model_type=meta.get("model_type", "xgboost" if meta else None),
         model_label=meta.get("model_label", "XGBoost" if meta else None),
         selection_reason=(meta.get("selection") or {}).get("reason"),
+        holdout_method=meta.get("holdout_method", "random" if meta else None),
+        card_facts=meta.get("card_facts"),
         metrics=predictor.metrics,
     )
 
@@ -264,11 +366,12 @@ def model_info(predictor: PredictorDep) -> ModelInfoResponse:
 @app.get("/stats", response_model=StatsResponse)
 @limiter.limit("60/minute")
 def stats(request: Request) -> StatsResponse:
+    recent = datetime.now(UTC) - timedelta(days=30)
     with session_scope() as session:
         total = session.scalar(select(func.count()).select_from(Listing)) or 0
-        active = (
+        seen_recently = (
             session.scalar(
-                select(func.count()).select_from(Listing).where(Listing.listing_status == "active")
+                select(func.count()).select_from(Listing).where(Listing.last_seen_at >= recent)
             )
             or 0
         )
@@ -298,7 +401,7 @@ def stats(request: Request) -> StatsResponse:
 
     return StatsResponse(
         listings_total=total,
-        active_listings=active,
+        listings_seen_last_30_days=seen_recently,
         by_city={str(k): int(v) for k, v in by_city.items()},
         price_eur=price_eur,
         last_scrape=last_scrape,
@@ -306,9 +409,14 @@ def stats(request: Request) -> StatsResponse:
 
 
 def _price_summary(session: Session) -> PriceSummary | None:
-    """Percentiles in SQL on Postgres; fall back to pulling the column on SQLite."""
+    """Percentiles in SQL on Postgres; fall back to pulling the column on SQLite.
+
+    Over the same price bounds training cleans to, so a placeholder "1 EUR"
+    listing or a mistyped 50-million one doesn't become the published min/max.
+    """
     col = Listing.price_eur
-    present = col.is_not(None)
+    low, high = DEFAULT_BOUNDS.price_eur
+    present = col.is_not(None) & col.between(low, high)
 
     if session.bind is not None and session.bind.dialect.name == "postgresql":
         row = session.execute(

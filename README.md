@@ -29,7 +29,7 @@ serves a bundled 180-row sample bootstrap.
 flowchart LR
     subgraph vps["Hetzner VPS"]
         direction TB
-        scrape["realestate-scrape<br/>(Mon/Thu timer, gentle)"]
+        scrape["realestate-scrape<br/>(Mon/Wed/Fri timer, gentle)"]
         pg[("Postgres")]
         train["realestate-train<br/>(Sat timer, guarded)"]
         models[["models/&lt;ts&gt;/<br/>model.joblib"]]
@@ -100,7 +100,7 @@ supplied by `realestate.config` (env `RE_DATABASE_URL`), not `alembic.ini`.
 
 The scraper is the primary data source, run periodically via a systemd timer.
 It is deliberately low-volume and non-evasive: single-threaded, 120-240s jittered
-delay, two runs a week, honest descriptive User-Agent, respects `robots.txt`,
+delay, three runs a week, honest descriptive User-Agent, respects `robots.txt`,
 scoped to 10 cities, no proxy rotation or browser emulation. Listing URLs come from Immowelt's own
 published XML sitemaps rather than from reverse-engineering its internal API.
 Raw scraped data and DB dumps are never committed; the repo ships code plus a
@@ -149,9 +149,11 @@ forest, linear regression) by cross-validation on the training split, ranked by
 city-only error, keeping the live type unless another wins by a clear margin —
 see [MODEL_CARD.md](MODEL_CARD.md#model-selection).
 
-Metrics are reported in euros (predictions exponentiated back from log): 5-fold
-out-of-fold CV on the train split, plus a held-out test split. The saved artifact
-is refit on every row.
+Metrics are reported in euros (predictions exponentiated back from log): the
+hold-out is the newest 20 % of listings, so the model is graded the way it is
+used (on flats listed after it was trained), plus 5-fold CV on the older 80 %.
+Both keep each flat's relistings on one side. The hold-out also sets an 80 %
+price range per kind of request. The saved artifact is refit on every row.
 
 `model/registry.py` versions artifacts under `models/<UTC-timestamp>/`
 (`model.joblib` + `metrics.json` + `metadata.json`), with a `latest.txt` pointer.
@@ -160,15 +162,19 @@ through the same `build_feature_frame`.
 
 The model retrains weekly, so live numbers (row count, hold-out error) are on
 [/model-card](https://germany-real-estate.oganbayril.com/model-card) rather than
-here. As of the 19 December 2026 retrain: ~6,000 listings across 10 cities, all
-of them on the demo page, half of predictions within ~12.5% of the asking price
-when the neighbourhood is known, or ~19% from the city alone. XGBoost has won
-every weekly comparison so far. On harder tests the located figure is ~13.5%
-(no other listing from the same building in training) and ~15% (trained on
-older listings, tested on the newest); multiplying the area by the postcode's
-median price per m² gets ~18% (see
-[MODEL_CARD.md](MODEL_CARD.md#how-good-is-that)). Features are thin by design
-(card-only), so richer features are the obvious next gain.
+here. As of 23 December 2026: ~6,400 listings across 10 cities, all of them on
+the demo page. Tested on the newest listings, half of estimates are within
+~16% of the asking price when the quarter is known, ~20% from the city alone,
+and 8 in 10 asking prices fall within about −27% to +39% of the estimate, the
+range the demo shows. (Random splits said 12.5%; the two points between them
+are the optimism of testing on listings from the same weeks as the training
+data.) Multiplying the area by the postcode's median price per m² gets ~18%.
+XGBoost has won every weekly comparison so far. More of the same listings no
+longer helps much and tuning doesn't either (see
+[MODEL_CARD.md](MODEL_CARD.md#what-would-make-it-better-23-december-2026)), so
+the next gain is features: condition (new build, renovated, needs work) and
+whether a flat is rented out. The scraper reads those off the cards, and each
+retrain tests them and starts using them only once they measurably help.
 
 ## API
 
@@ -184,7 +190,7 @@ auto-generated interactive schema, for anyone who wants to see the raw API.
 | Route | Purpose |
 |-------|---------|
 | `GET /` | interactive demo page (fill a form, get a price) |
-| `POST /predict` | listing attributes → predicted price, €/m², model version, the model's typical % error |
+| `POST /predict` | listing attributes → predicted price, €/m², an 80% price range, the typical % error for that kind of request, and any place it didn't know |
 | `GET /model-card` | plain-language model card page (filled in live from `/model`) |
 | `GET /model` | version, metrics, feature list, training row count, as JSON |
 | `GET /stats` | listing counts by city, price percentiles, last scrape — straight from the DB |
@@ -200,7 +206,7 @@ curl -s localhost:8000/predict -H 'content-type: application/json' \
 
 Single Hetzner VPS, plain systemd (no Docker). `bash deploy/setup.sh` on a fresh
 Debian/Ubuntu box provisions Caddy (auto-HTTPS), native Postgres, the API service,
-and timers for scraping (Mon/Thu, gentle), retraining (Sat, restarts the API on
+and timers for scraping (Mon/Wed/Fri, gentle), retraining (Sat, restarts the API on
 success), and nightly `pg_dump`. `deploy/update.sh` ships a new `main`.
 
 A PC-side fallback scraper (`deploy/scrape_local.ps1`, tunnels to the VPS

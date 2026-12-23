@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -96,6 +97,22 @@ def upsert_listing(
 
     session.flush()
     return UpsertResult(listing=listing, is_new=is_new, price_changed=price_changed)
+
+
+def abort_stale_runs(session: Session, *, older_than: timedelta = timedelta(hours=12)) -> list[int]:
+    """Mark runs still "running" long after any run could last (the systemd
+    unit allows 5 h) as aborted: the process was killed before it could record
+    how it ended. ``finished_at`` stays empty -- nothing is known about how far
+    it got -- so the retrain guard, which reads finished runs, ignores them."""
+    cutoff = utcnow() - older_than
+    stale = session.scalars(
+        select(ScrapeRun).where(ScrapeRun.status == "running", ScrapeRun.started_at < cutoff)
+    ).all()
+    for run in stale:
+        run.status = "aborted"
+        run.error = "never finished: the process was killed before it could record an outcome"
+    session.flush()
+    return [run.id for run in stale]
 
 
 def start_scrape_run(session: Session, cities: list[str], *, dry_run: bool = False) -> ScrapeRun:

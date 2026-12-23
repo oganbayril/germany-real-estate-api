@@ -24,20 +24,36 @@ from realestate.db.models import Base, Listing, ScrapeRun, utcnow
 from realestate.model import registry
 from realestate.model.train import train_model
 
+# Places the synthetic model learns, per city -- the same names the seeded
+# database rows below use, so /locations and grading see known places.
+_PLACES = {
+    "berlin": (
+        ["Pankow", "Mitte"],
+        ["Prenzlauer Berg", "Tiergarten", "Moabit"],
+        ["10437", "10785"],
+    ),
+    "hamburg": (["Nord", "Altona"], ["Winterhude", "Ottensen"], ["20095", "22765"]),
+    "leipzig": (["Nord", "Süd"], ["Gohlis", "Connewitz"], ["04155", "04277"]),
+}
+
 
 def _synthetic_df(n: int = 300) -> pd.DataFrame:
     rng = np.random.default_rng(1)
-    cities = rng.choice(["berlin", "hamburg", "leipzig"], n)
+    cities = rng.choice(list(_PLACES), n)
     area = rng.uniform(35, 150, n)
     rates = {"berlin": 6400, "hamburg": 5200, "leipzig": 3100}
     price = area * pd.Series(cities).map(rates).to_numpy() * rng.normal(1, 0.07, n)
+
+    def pick(slot: int) -> list[str]:
+        return [str(rng.choice(_PLACES[c][slot])) for c in cities]
+
     return pd.DataFrame(
         {
             "expose_id": [f"e{i}" for i in range(n)],
             "city": cities,
-            "district": rng.choice(["A", "B", "C"], n),
-            "quarter": rng.choice(["q1", "q2", "q3"], n),
-            "postal_code": rng.choice(["10115", "20095", "04103"], n),
+            "district": pick(0),
+            "quarter": pick(1),
+            "postal_code": pick(2),
             "address": None,
             "price_eur": price,
             "living_area_sqm": area,
@@ -45,7 +61,6 @@ def _synthetic_df(n: int = 300) -> pd.DataFrame:
             "floor": rng.integers(0, 6, n).astype(float),
             "energy_efficiency_class": rng.choice(["A", "C", "E", None], n),
             "property_type": "apartment",
-            "listing_status": "active",
         }
     )
 
@@ -53,6 +68,7 @@ def _synthetic_df(n: int = 300) -> pd.DataFrame:
 @pytest.fixture(autouse=True)
 def _rate_limit_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(api_main.limiter, "enabled", False)
+    api_main._locations_cache.clear()  # model versions are per-second: never reuse across tests
 
 
 @pytest.fixture
@@ -254,8 +270,8 @@ def test_predict_happy_path(client: TestClient) -> None:
             "city": "berlin",
             "living_area_sqm": 90,
             "rooms": 3,
-            "district": "A",
-            "quarter": "q1",
+            "district": "Pankow",
+            "quarter": "Prenzlauer Berg",
         },
     )
     assert resp.status_code == 200
@@ -265,6 +281,7 @@ def test_predict_happy_path(client: TestClient) -> None:
         body["predicted_price_eur"] / 90, rel=1e-6
     )
     assert body["typical_error_pct"] is not None
+    assert body["ignored"] == []
 
 
 @pytest.mark.parametrize(
@@ -272,7 +289,8 @@ def test_predict_happy_path(client: TestClient) -> None:
     [
         ({}, "holdout_city_only"),
         ({"district": "Pankow"}, "holdout_district_only"),
-        ({"district": "Pankow", "quarter": "Prenzlauer Berg"}, "holdout"),
+        # the demo page has no postal-code field: a quarter is graded without one
+        ({"district": "Pankow", "quarter": "Prenzlauer Berg"}, "holdout_quarter"),
         ({"postal_code": "10405"}, "holdout"),
     ],
 )
@@ -288,22 +306,68 @@ def test_typical_error_reflects_how_much_the_request_says(
     assert quoted(energy_efficiency_class="C") == metrics[grade]["median_ape_pct"]
     assert quoted() == metrics[f"{grade}_no_details"]["median_ape_pct"]
     assert quoted(floor=2) == quoted()  # the floor alone hardly helps
-    assert quoted(energy_efficiency_class="?") == quoted()  # not a class: same as unknown
 
 
 def test_typical_error_falls_back_for_models_without_the_newer_grades() -> None:
     # models trained before 2026-12-21, or with too few district listings
     metrics = {"holdout": {"median_ape_pct": 12.5}, "holdout_city_only": {"median_ape_pct": 18.9}}
-    base = {"city": "berlin", "living_area_sqm": 70}
 
     def grade(**location: str) -> float:
-        body = api_main.PredictRequest(**base, **location)
-        return api_main._grade_for(body, metrics)["median_ape_pct"]
+        record = {"city": "berlin", "living_area_sqm": 70, **location}
+        return metrics[api_main._grade_name(record, metrics)]["median_ape_pct"]
 
     assert grade(district="Pankow") == 18.9
     assert grade(quarter="Prenzlauer Berg") == 12.5
     assert grade(postal_code="10405") == 12.5
     assert grade() == 18.9
+
+
+def test_price_range_brackets_the_estimate(client: TestClient) -> None:
+    body = client.post("/predict", json={"city": "berlin", "living_area_sqm": 70}).json()
+    band = body["price_range"]
+    assert band["low_eur"] < body["predicted_price_eur"] < band["high_eur"]
+    assert band["level"] == 0.8
+
+
+@pytest.mark.parametrize(
+    ("place", "grade"),
+    [({}, "holdout_city_only_no_details"), ({"quarter": "Moabit"}, "holdout_quarter_no_details")],
+)
+def test_price_range_is_the_one_measured_for_that_kind_of_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, place: dict, grade: str
+) -> None:
+    # fixed widths: on synthetic data the measured ones nearly tie
+    band = {"level": 0.8, "n": 100, "log_low": -0.2, "log_high": 0.3}
+    other = {"level": 0.8, "n": 100, "log_low": -2.0, "log_high": 2.0}
+    metrics = api_main.app.state.predictor.metrics
+    monkeypatch.setitem(metrics, "ranges", dict.fromkeys(metrics["ranges"], other) | {grade: band})
+    body = client.post("/predict", json={"city": "berlin", "living_area_sqm": 70, **place}).json()
+    price = body["predicted_price_eur"]
+    assert body["price_range"]["low_eur"] == pytest.approx(price * np.exp(-0.2), abs=501)
+    assert body["price_range"]["high_eur"] == pytest.approx(price * np.exp(0.3), abs=501)
+
+
+def test_models_without_ranges_still_answer() -> None:
+    metrics = {"holdout": {"median_ape_pct": 12.5}}
+    assert api_main._price_range(300_000, "holdout", metrics) is None
+
+
+def test_condition_is_ignored_until_the_model_uses_it(client: TestClient) -> None:
+    # accepted from day one, but reported as unused rather than silently dropped
+    flat = {"city": "berlin", "living_area_sqm": 80, "rooms": 3}
+    plain = client.post("/predict", json=flat).json()
+    told = client.post("/predict", json={**flat, "condition": "new_build", "is_rented": False})
+    assert told.status_code == 200
+    assert sorted(told.json()["ignored"]) == ["condition", "is_rented"]
+    assert told.json()["predicted_price_eur"] == plain["predicted_price_eur"]
+    assert client.get("/model").json()["card_facts"]["used"] is False
+    assert client.post("/predict", json={**flat, "condition": "shiny"}).status_code == 422
+
+
+def test_demo_only_asks_for_condition_when_the_model_uses_it(client: TestClient) -> None:
+    page = client.get("/").text
+    assert 'id="cardFacts" hidden' in page
+    assert "m.card_facts?.used" in page
 
 
 def test_predict_validation_error(client: TestClient) -> None:
@@ -339,10 +403,61 @@ def test_predict_rejects_overlong_string(client: TestClient) -> None:
     assert resp.status_code == 422
 
 
-def test_predict_unknown_city_still_predicts(client: TestClient) -> None:
-    resp = client.post("/predict", json={"city": "Atlantis", "living_area_sqm": 80})
-    assert resp.status_code == 200
-    assert resp.json()["predicted_price_eur"] > 0
+@pytest.mark.parametrize("spelling", ["Berlin", " BERLIN ", "berlin"])
+def test_predict_reads_the_city_however_it_is_written(client: TestClient, spelling: str) -> None:
+    # "Berlin" used to reach the model as an unseen city and came back 67% dearer
+    def price(city: str) -> float:
+        body = client.post("/predict", json={"city": city, "living_area_sqm": 80}).json()
+        return body["predicted_price_eur"]
+
+    assert price(spelling) == price("berlin")
+
+
+@pytest.mark.parametrize("city", ["Atlantis", "muenchen", "München"])
+def test_predict_refuses_a_city_the_model_never_saw(client: TestClient, city: str) -> None:
+    # Munich is a known city, but this model has no listings from it
+    resp = client.post("/predict", json={"city": city, "living_area_sqm": 80})
+    assert resp.status_code == 422
+    error = resp.json()["detail"][0]
+    assert error["loc"] == ["body", "city"]
+    assert "berlin" in error["msg"]
+
+
+def test_energy_class_is_read_case_insensitively(client: TestClient) -> None:
+    def post(energy: str) -> object:
+        return client.post(
+            "/predict",
+            json={"city": "berlin", "living_area_sqm": 70, "energy_efficiency_class": energy},
+        )
+
+    assert post("c").json() == post("C").json()
+    assert post("a+").status_code == 200
+    assert post("?").status_code == 422  # not a class: say so instead of ignoring it
+
+
+def test_unknown_place_is_reported_and_not_graded_as_known(client: TestClient) -> None:
+    base = {"city": "berlin", "living_area_sqm": 70}
+    city_only = client.post("/predict", json=base).json()
+    body = client.post("/predict", json={**base, "quarter": "Atlantis"}).json()
+    assert body["ignored"] == ["quarter"]
+    # priced and graded as the city-only request it effectively is
+    assert body["predicted_price_eur"] == city_only["predicted_price_eur"]
+    assert body["typical_error_pct"] == city_only["typical_error_pct"]
+    assert body["price_range"] == city_only["price_range"]
+
+
+def test_an_unloadable_model_keeps_the_site_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # e.g. a model pickled by an older scikit-learn after a dependency bump
+    (tmp_path / "v1").mkdir()
+    (tmp_path / "v1" / "model.joblib").write_bytes(b"not a pickle")
+    (tmp_path / "latest.txt").write_text("v1")
+    monkeypatch.setattr(registry, "_models_root", lambda: tmp_path)
+    with TestClient(api_main.app) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/health").json()["model_loaded"] is False
+        assert c.post("/predict", json={"city": "berlin", "living_area_sqm": 70}).status_code == 503
 
 
 def test_predict_is_rate_limited(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -354,6 +469,18 @@ def test_predict_is_rate_limited(client: TestClient, monkeypatch: pytest.MonkeyP
     api_main.limiter.reset()
 
 
+def test_routes_without_their_own_limit_get_the_default(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # default_limits only apply through SlowAPIMiddleware; /model was unlimited
+    monkeypatch.setattr(api_main.limiter, "enabled", True)
+    api_main.limiter.reset()
+    codes = [client.get("/model").status_code for _ in range(245)]
+    assert codes[0] == 200
+    assert codes[-1] == 429
+    api_main.limiter.reset()
+
+
 def test_model_endpoint(client: TestClient) -> None:
     body = client.get("/model").json()
     assert body["feature_columns"]
@@ -362,12 +489,14 @@ def test_model_endpoint(client: TestClient) -> None:
     assert body["model_type"] == "xgboost"
     assert body["model_label"] == "XGBoost"
     assert body["selection_reason"]
+    assert body["holdout_method"] == "group"  # the synthetic rows have no first-seen dates
     assert sum(body["city_rows"].values()) == body["n_rows_total"]
 
 
 def test_stats_endpoint(client: TestClient) -> None:
     body = client.get("/stats").json()
     assert body["listings_total"] == 11
+    assert body["listings_seen_last_30_days"] == 11
     assert body["by_city"]["berlin"] == 6
     assert body["price_eur"]["min"] == 300_000
     assert body["last_scrape"]["status"] == "success"
@@ -421,6 +550,27 @@ def test_locations_never_offer_the_city_as_its_own_district(client: TestClient) 
     berlin = client.get("/locations").json()["berlin"]
     assert "Berlin" not in berlin["districts"]
     assert "Tiergarten" in berlin["quarters"]
+
+
+def test_locations_only_offer_places_the_model_learned(client: TestClient) -> None:
+    # scraped after the model was trained: the model would ignore it
+    with api_main.session_scope() as session:
+        session.add(
+            Listing(
+                expose_id="new-row",
+                city="berlin",
+                price_eur=400_000,
+                living_area_sqm=70,
+                district="Spandau",
+                address="Haselhorst, Spandau (13599)",
+            )
+        )
+        session.commit()
+
+    berlin = client.get("/locations").json()["berlin"]
+    assert "Spandau" not in berlin["districts"]
+    assert "Haselhorst" not in berlin["quarters"]
+    assert "Prenzlauer Berg" in berlin["quarters"]
 
 
 def test_predict_503_without_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

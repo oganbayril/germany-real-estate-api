@@ -604,7 +604,7 @@ $('go').addEventListener('click', async () => {
       $('range').append('Likely asking price: ' + fmtEUR(range.low_eur) + ' – ' + fmtEUR(range.high_eur));
       const hint = document.createElement('span');
       hint.className = 'range-hint';
-      hint.textContent = 'Tested on the newest listings, ' + Math.round(range.level * 10) +
+      hint.textContent = 'In testing, ' + Math.round(range.level * 10) +
         ' in 10 asking prices fell inside a range like this.';
       $('range').append(hint);
     }

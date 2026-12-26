@@ -89,7 +89,7 @@ class PredictResponse(BaseModel):
     price_range: PriceRange | None = Field(
         default=None,
         description=(
-            "Where the asking price of a flat like this is likely to be: on the newest "
+            "Where the asking price of a flat like this is likely to be: on "
             "held-out listings, this share of asking prices fell inside a range this wide "
             "around the estimate. Calibrated per amount of detail the request gives."
         ),
@@ -135,8 +135,10 @@ class ModelInfoResponse(BaseModel):
     holdout_method: str | None = Field(
         default=None,
         description=(
-            "How the hold-out was chosen: 'time' (the newest listings, none of them a "
-            "relisting of a training flat), 'group' or 'random' (older models)."
+            "What the `holdout*` grades are measured on: 'scrape_day' (every listing, by a "
+            "model that saw nothing from the day it was scraped), 'time' (older models: the "
+            "newest 20% only), 'group' or 'random'. The `newest*` grades are always the "
+            "newest 20%, by a model of the older listings."
         ),
     )
     card_facts: dict | None = Field(

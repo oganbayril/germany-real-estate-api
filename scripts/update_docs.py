@@ -56,7 +56,10 @@ def check(model: dict[str, Any]) -> None:
         band = model["metrics"]["ranges"][grade]
         if not 3 <= error <= 50 or not band["log_low"] < 0 < band["log_high"]:
             raise ValueError(f"implausible {grade}: {error}, {band}")
-    if model.get("holdout_method") != "time":
+    newest = model["metrics"]["newest"]
+    if not 3 <= newest["median_ape_pct"] <= 50 or not abs(newest["listed_vs_estimate_pct"]) <= 30:
+        raise ValueError(f"implausible newest: {newest}")
+    if model.get("holdout_method") != "scrape_day":
         raise ValueError(f"unexpected hold-out method {model.get('holdout_method')!r}")
 
 
@@ -68,6 +71,8 @@ def render(model: dict[str, Any]) -> dict[str, str]:
     rows, cities = model["n_rows_total"], model["city_rows"]
     located, city = (metrics[g]["median_ape_pct"] for g in ("holdout", "holdout_city_only"))
     low, high = _band(metrics["ranges"]["holdout"])
+    newest = metrics["newest"]
+    listed = newest["listed_vs_estimate_pct"]
     facts = (model.get("card_facts") or {}).get("reason", "not tested by this model")
 
     by_size = sorted(cities, key=cities.get)
@@ -79,16 +84,22 @@ def render(model: dict[str, Any]) -> dict[str, str]:
     return {
         "summary": (
             f"\nAs of the {day} retrain: {rows:,} listings across {len(cities)} cities, "
-            f"model type {model['model_label']}.\nTested on the newest listings, half of "
-            f"estimates are within ~{located:.0f}% of the asking\nprice when the neighbourhood "
-            f"is known, ~{city:.0f}% from the city alone, and 8 in 10\nasking prices fall "
-            f"within {low} to {high} of the estimate, the range the demo shows.\n"
+            f"model type {model['model_label']}.\nPricing each by a model that saw "
+            f"nothing from the day it was scraped, half of\nestimates are within "
+            f"~{located:.0f}% of the asking price when the neighbourhood is known,\n"
+            f"~{city:.0f}% from the city alone, and 8 in 10 asking prices fall within {low} to "
+            f"{high}\nof the estimate, the range the demo shows.\n"
         ),
         "grades": (
-            f"\nThe live model, retrained {day} on {rows:,} cleaned listings "
-            f"({metrics['holdout']['n']:,} in the\nhold-out):\n\n"
+            f"\nThe live model, retrained {day} and graded on all {rows:,} cleaned listings,\n"
+            "each by a model that saw nothing from the day it was scraped:\n\n"
             "| request | median APE | 8 in 10 asking prices, relative to the estimate |\n"
             f"|---|---|---|\n{table}\n"
+        ),
+        "newest": (
+            f"\nThe {day} retrain: {newest['median_ape_pct']:.1f} % on the {newest['n']:,} newest "
+            f"listings ({located:.1f} % on all), which\nwere listed {abs(listed):.1f} % "
+            f"{'below' if listed < 0 else 'above'} its estimates.\n"
         ),
         "sample": (
             f"{rows:,} listings across {len(cities)} cities ({_name(by_size[-1])} "

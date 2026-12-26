@@ -43,20 +43,25 @@ bot wall). Fields therefore come from the results cards only.
 
 ## Performance
 
-Each training run reports two evaluations, in euro terms (predictions are
+Each training run reports three evaluations, in euro terms (predictions are
 exponentiated back from log price):
 
-- **Hold-out:** the newest 20 % of listings by the date they were first seen,
-  which the model never sees while fitting. Listings of a flat that is also
-  among the older 80 % (same city, address and rounded area: a relisting, or
-  two agents selling one flat) are left out of it, so none can be answered
-  from memory. This is the live model's real position: it prices flats listed
-  after its last retrain. Since 23 December 2026; before, it was a random
-  20 %. Data without dates (the bundled sample) falls back to a random split
-  that keeps each flat on one side. `/model` names the method as
-  `holdout_method` (`time` or `group`).
+- **Hold-out, the published figures (`holdout*`):** every listing is priced once,
+  by a model that saw nothing from the day it was scraped and no other listing of
+  the same flat (same city, address and rounded area). Five rounds, each
+  leaving out a fifth of the listings, whole scrape days at a time.
+- **Newest listings (`newest`, `newest_city_only`):** the newest 20 % by the date
+  they were first seen, priced by a model of the older 80 %. This is the early
+  warning: when asking prices move, these are listed above or below its
+  estimates (`listed_vs_estimate_pct`). At 5 % either way, or an error 4 points
+  above the hold-out's, the retrain email asks for a look.
 - **CV:** 5-fold out-of-fold predictions on the older 80 %, with each flat's
   listings kept in one fold. Used to pick the model type.
+
+`/model` names what was held out as `holdout_method`: `scrape_day`, or `group`
+(each flat) for data without dates, like the bundled sample. Before
+23 December 2026 it was a random 20 %, and until the first retrain after
+26 December the newest 20 % (`time`).
 
 Metrics: median absolute % error, MAPE, MAE, RMSE, median absolute error, and
 R² on both log and euro scale. They are saved with every artifact
@@ -97,7 +102,17 @@ in the training data. Scoring the same newest listings, 26 December 2026:
 | the same place, same week | 15.3 % | 15.0 % |
 | everything from one scrape day | 16.8 % | 16.0 % |
 
-So cross-validation still reads about two points better than the hold-out.
+So cross-validation reads about two points better than the hold-out.
+
+**Why all listings and not just the newest.** Repeating the retrain at six dates
+from mid-November to 26 December, the figure on all listings stayed between
+15.9 % and 16.8 %, while the one on the newest 20 % moved between 16.1 % and
+19.0 % with no change in the model. So the first is the published one, and the
+second is watched for changes in the market.
+
+<!-- live:newest -->
+Filled in by the next retrain.
+<!-- /live:newest -->
 
 **Older listings still help.** Trained on everything before four dates in
 December and tested on the week after each: 16.7 % with all listings, 17.7 % with
@@ -130,10 +145,11 @@ the raw data shows.
 `/predict` returns a range next to the estimate: the 10th and 90th
 percentiles of log(asking ÷ estimate) on the hold-out, for the grade that
 matches the request, applied to the estimate (`metrics.ranges` at `/model`).
-It is one width per kind of request, measured on the newest listings, so it
-already carries the drift between training and use.
+It is one width per kind of request. Measured on the older 80 % and quoted for
+the newest 20 %, at six dates in November and December 2026, the 80 % ranges
+held 74-81 % of asking prices (80 % on the latest data).
 
-Checked by replaying a deployment: trained on the 5,785 listings first seen
+An earlier check, with ranges measured on the newest listings only, by replaying a deployment: trained on the 5,785 listings first seen
 up to 17 December, then scored the 589 first seen after that.
 
 - **The quoted error held up:** 16.9 % median APE quoted at training, 16.2 %
@@ -239,8 +255,8 @@ two, on the same folds, and uses them only if:
 The rule was tried on the real listings with made-up facts. Random ones were
 turned down five times out of five; ones that moved prices by 15-20 % were
 picked up (18.1 % to 15.2 % on the listings that mention one); an effect a third
-that size was turned down, so a small real gain would be missed. The hold-out is
-the newest listings and the 1,000 must be among the older 80 %, so expect a
+that size was turned down, so a small real gain would be missed. The choice leaves
+out the newest listings and the 1,000 must be among the older 80 %, so expect a
 first real verdict some weeks after the new scraper is deployed.
 
 <!-- live:card-facts -->
@@ -276,21 +292,22 @@ regression imputes.)
 Each Saturday `realestate-train`:
 
 1. Cross-validates every candidate (5 folds) on the **training split only**.
-   The hold-out is never used for choosing, so the published hold-out metrics
-   stay an honest estimate for whatever was chosen.
+   The newest listings are never used for choosing, so their grade is untouched
+   by the choice. The hold-out covers all listings, including those the choice
+   was made on; picking one of four types can only flatter it slightly.
 2. Ranks them by **city-only median APE** -- the demo's default request, and
    the main use -- then by as-scraped median APE.
 3. Keeps the live model's type unless the best candidate beats it by at least
    `RE_TRAIN_SWITCH_MARGIN_PTS` (default 1) points city-only. The manual runs
    below showed the top two moving by 1-2 points between splits, so a smaller
    lead is noise; this stops the deployed type flipping week to week.
-4. Fits the chosen type, grades it on the hold-out, refits on every row, and
+4. Grades the chosen type on the hold-out and the newest listings, refits on every row, and
    goes through the deploy guard (see [Retraining](#retraining)).
 
 The full table, the reason for the choice, and whether the type changed are
 saved in the artifact's `metadata.json` (`selection`) and sent in the retrain
 email. `realestate-compare-models` still prints the same candidates on one
-hold-out for a manual look.
+split, the newest 20 %, for a manual look.
 
 Every automatic selection since it went live (7 November - 19 December 2026)
 has kept XGBoost. The 19 December run, on 4,788 training rows (5-fold CV), the
@@ -438,10 +455,12 @@ Re-run with `realestate-compare-models`.
 scrape failed or the dataset is below `RE_MIN_TRAIN_ROWS`. It also won't replace
 the live model with one whose hold-out median error, as scraped or city-only, is
 more than `RE_MAX_ERROR_REGRESSION_PTS` (default 3) percentage points worse; the margin
-absorbs the week-to-week wobble from the hold-out split changing as data grows,
+absorbs the week-to-week wobble as data grows,
 so it only catches a real regression (e.g. a bad scrape). The comparison is
 skipped when the live model was graded on a different kind of hold-out
-(`holdout_method`), as on the first retrain after 23 December. On success it
+(`holdout_method`), as on the first retrain after 26 December. The newest-listings
+grade doesn't block anything: it gets worse when the market moves, which is when a
+fresh model is needed most. On success it
 restarts the API so the new artifact (`models/<timestamp>/`) is picked up. Each
 artifact ships its own `metrics.json` and `metadata.json`; the 12 newest are
 kept, plus the live one if it is older (after a rollback).

@@ -41,7 +41,7 @@ main {
   max-width: none; width: 1200px; height: 630px; padding: 40px;
   display: grid; grid-template-columns: 1fr 470px; column-gap: 40px; align-items: center;
 }
-.theme-toggle, footer, #error { display: none !important; }
+.theme-toggle, footer, .colophon, #error { display: none !important; }
 * { transition: none !important; }
 #og-left > .card:last-child, main > .card { margin-bottom: 0; }
 .price { white-space: nowrap; }

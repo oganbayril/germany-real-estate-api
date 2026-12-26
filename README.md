@@ -160,17 +160,24 @@ price range per kind of request. The saved artifact is refit on every row.
 `model/predict.py`'s `PricePredictor` loads the latest and scores a listing
 through the same `build_feature_frame`.
 
-The model retrains weekly, so live numbers (row count, hold-out error) are on
-[/model-card](https://germany-real-estate.oganbayril.com/model-card) rather than
-here. As of 23 December 2026: ~6,400 listings across 10 cities, all of them on
-the demo page. Tested on the newest listings, half of estimates are within
-~16% of the asking price when the quarter is known, ~20% from the city alone,
-and 8 in 10 asking prices fall within about −27% to +39% of the estimate, the
-range the demo shows. (Random splits said 12.5%; the two points between them
-are the optimism of testing on listings from the same weeks as the training
-data.) Multiplying the area by the postcode's median price per m² gets ~18%.
-XGBoost has won every weekly comparison so far. More of the same listings no
-longer helps much and tuning doesn't either (see
+The model retrains weekly. The paragraph below is refreshed from the live API
+after each retrain (`scripts/update_docs.py`, run by a GitHub Action);
+[/model-card](https://germany-real-estate.oganbayril.com/model-card) always
+shows the current numbers.
+
+<!-- live:summary -->
+As of the 26 December 2026 retrain: 7,213 listings across 10 cities, model type XGBoost.
+Tested on the newest listings, half of estimates are within ~16% of the asking
+price when the neighbourhood is known, ~19% from the city alone, and 8 in 10
+asking prices fall within −29% to +37% of the estimate, the range the demo shows.
+<!-- /live:summary -->
+
+The test used to be a random 20% of listings, which made the model look better
+than it is: the 19 December 2026 model quoted 12.5% and then scored 15.4% on the
+1,135 listings that appeared after it was trained. As a baseline, multiplying
+the area by the postcode's median price per m² is off by ~18% where the model is
+off by ~13% (both on random folds). More of the same listings
+no longer helps much and tuning doesn't either (see
 [MODEL_CARD.md](MODEL_CARD.md#what-would-make-it-better-23-december-2026)), so
 the next gain is features: condition (new build, renovated, needs work) and
 whether a flat is rented out. The scraper reads those off the cards, and each

@@ -349,7 +349,7 @@
   </div>
 
   <footer class="site-footer">
-    <span>&copy; 2026 Ogan Bayril · <a href="https://oganbayril.com/projects">Part of oganbayril.com</a></span>
+    <span>&copy; <span id="year">2026</span> Ogan Bayril · <a href="https://oganbayril.com/projects">Part of oganbayril.com</a></span>
     <ul>
       <li><a href="https://github.com/oganbayril">GitHub</a></li>
       <li><a href="https://www.linkedin.com/in/ogan-bayril" rel="me">LinkedIn</a></li>
@@ -360,6 +360,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
+$('year').textContent = new Date().getFullYear();
 const fmtEUR = (n) => new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(n);
 
 // Theme toggle: "system" (default) leaves data-theme unset so prefers-color-scheme

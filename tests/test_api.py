@@ -352,6 +352,13 @@ def test_models_without_ranges_still_answer() -> None:
     assert api_main._price_range(300_000, "holdout", metrics) is None
 
 
+def test_only_my_website_may_read_the_api_from_a_browser(client: TestClient) -> None:
+    mine = client.get("/model", headers={"Origin": "https://oganbayril.com"})
+    assert mine.headers["access-control-allow-origin"] == "https://oganbayril.com"
+    other = client.get("/model", headers={"Origin": "https://example.com"})
+    assert "access-control-allow-origin" not in other.headers
+
+
 def test_condition_is_ignored_until_the_model_uses_it(client: TestClient) -> None:
     # accepted from day one, but reported as unused rather than silently dropped
     flat = {"city": "berlin", "living_area_sqm": 80, "rooms": 3}

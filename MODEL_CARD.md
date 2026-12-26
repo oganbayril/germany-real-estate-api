@@ -63,29 +63,46 @@ R² on both log and euro scale. They are saved with every artifact
 (`models/<timestamp>/metrics.json`) and served live at
 [/model](https://germany-real-estate.oganbayril.com/model), and the hold-out
 median % error for the kind of request is what `/predict` returns as
-`typical_error_pct`, next to a `price_range` (below). They aren't copied here
-because the model retrains every week and this file would go stale.
+`typical_error_pct`, next to a `price_range` (below).
 
-A snapshot, to show the scale: the current training run on 23 December 2026
-on the 21 December export (6,428 cleaned listings, 1,209 of them in the
-newest-listings hold-out):
+<!-- live:grades -->
+The live model, retrained 26 December 2026 on 7,213 cleaned listings (1,338 in the
+hold-out):
 
-| request | median APE | 8 in 10 asking prices within |
+| request | median APE | 8 in 10 asking prices, relative to the estimate |
 |---|---|---|
-| quarter or postal code, floor and energy class | 15.9 % | −27 % to +39 % of the estimate |
-| quarter, no floor or energy class | 18.6 % | −29 % to +42 % |
-| city only | 19.6 % | −29 % to +59 % |
-| city, size and rooms only | 23.1 % | −31 % to +66 % |
+| quarter or postal code, floor and energy class | 16.3 % | −29% to +37% |
+| quarter, no floor or energy class | 18.2 % | −31% to +43% |
+| city only | 19.2 % | −29% to +51% |
+| city, size and rooms only | 21.5 % | −32% to +61% |
+<!-- /live:grades -->
 
-Read: **half of estimates land within ~16 %** of the asking price when the
-quarter is known, ~20 % from the city alone. The same run scored 13.7 % and
-18.8 % in cross-validation on folds drawn at random: about two points of that
-is the market moving and new kinds of listings turning up, which a test on
-listings from the same weeks as the training data can't see. Until 19 December
-the headline came from such a random split (12.5 % and 18.9 % for model
-`2026-12-19T04-37-30Z`), so it flattered the model by about that much. The
-first retrain on the new split doesn't apply the "not worse than live" guard,
-since the two numbers aren't comparable; later ones do.
+(This table is refreshed after each retrain by `scripts/update_docs.py`;
+everything with a date on it below is a one-off measurement.)
+
+**Why not a random split.** Until 19 December 2026 the hold-out was a random
+20 %, and the headline was 12.5 % (18.9 % city only). That last model was then
+scored on the 1,135 listings first seen after it was trained, relistings left
+out: **15.4 %** (18.9 % city only).
+
+The gap isn't the market moving. A model trained on the older 80 % estimates the
+newest listings about right on balance (they are listed 0.5 % below it, 95 %
+interval −2.3 % to +1.3 %). It comes from flats of one neighbourhood picked up by
+the same scrape, which resemble each other: with random folds, some of them are
+in the training data. Scoring the same newest listings, 26 December 2026:
+
+| folds keep together | median APE, newest listings | all listings |
+|---|---|---|
+| the same flat only (as in cross-validation) | 13.5 % | 13.6 % |
+| the same place, same week | 15.3 % | 15.0 % |
+| everything from one scrape day | 16.8 % | 16.0 % |
+
+So cross-validation still reads about two points better than the hold-out.
+
+**Older listings still help.** Trained on everything before four dates in
+December and tested on the week after each: 16.7 % with all listings, 17.7 % with
+the last 8 weeks, 18.7 % with 6 and 19.1 % with 4. The oldest listing is from
+12 September 2026, so nothing is stale yet.
 
 Hold-out is graded once per kind of request the API takes: as scraped; with
 the postal code removed (`holdout_quarter`); with only a district
@@ -93,8 +110,8 @@ the postal code removed (`holdout_quarter`); with only a district
 nothing below the city (`holdout_city_only`, what the demo sends unless a
 place is picked); and each again without floor and energy class
 (`_no_details`). `/predict` quotes the grade matching the request. The
-district-only grade is measured on a different and much smaller set (159
-listings in the snapshot, 22.8 %), so it isn't comparable with the rows above.
+district-only grade is measured on a different and much smaller set (100-200
+listings), so it isn't comparable with the rows above.
 
 Why it's graded separately: every scraped listing has a postal code and nearly
 all a quarter (only ~18 % name a district), so a model fit on them alone never sees a request without them. Up to
@@ -178,8 +195,8 @@ three seeds, median APE:
 It costs half a point on fully described listings to gain 1.5 on the requests
 visitors are more likely to send. Every hold-out grade now has a `_no_details`
 twin, and `/predict` quotes it when a request has no energy class. The
-21 December table above is from the earlier training; the 23 December
-snapshot includes these copies.
+21 December table above is from the earlier training; the live figures
+include these copies.
 
 ### What would make it better (23 December 2026)
 
@@ -225,6 +242,17 @@ picked up (18.1 % to 15.2 % on the listings that mention one); an effect a third
 that size was turned down, so a small real gain would be missed. The hold-out is
 the newest listings and the 1,000 must be among the older 80 %, so expect a
 first real verdict some weeks after the new scraper is deployed.
+
+<!-- live:card-facts -->
+Latest verdict (26 December 2026): not used yet: 198 training listings mention one, 1000 needed.
+<!-- /live:card-facts -->
+
+An early look on 26 December 2026, with 494 cleaned listings that mention one
+(too few for the rule above): on those, the error fell from 13.0 % to 11.2 %
+(mean of four repeats, better in all four), and requests without them lost
+0.1-0.3 points. Compared with what the model expects without them, rented-out
+flats are listed about 13 % lower and first occupancies about 7 % higher. The
+groups are small (111 and 172), so the sizes are rough.
 
 Every published figure and price range is for requests without these facts,
 even when the model uses them. `holdout_card_facts` and
@@ -383,8 +411,8 @@ Re-run with `realestate-compare-models`.
 
 - **Asking ≠ sold.** It models what sellers list, which runs above achieved
   prices, especially in a soft market.
-- **Small, non-random sample.** About 6,000 rows across 10 cities (Berlin
-  alone is over a quarter; Stuttgart and Hannover have ~200 each), skewed toward
+- **Small, non-random sample.** <!-- live:sample -->7,213 listings across 10 cities (Berlin 26%, Hannover only 240)<!-- /live:sample -->,
+  skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.
 - **Floor was mostly missing until 21 December 2026.** The scraper read "3.

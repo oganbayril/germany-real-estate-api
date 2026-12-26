@@ -169,9 +169,10 @@ shows the current numbers.
 
 <!-- live:summary -->
 As of the 26 December 2026 retrain: 7,213 listings across 10 cities, model type XGBoost.
-Tested on the newest listings, half of estimates are within ~16% of the asking
-price when the neighbourhood is known, ~19% from the city alone, and 8 in 10
-asking prices fall within −29% to +37% of the estimate, the range the demo shows.
+Pricing each by a model that saw nothing from the day it was scraped, half of
+estimates are within ~16% of the asking price when the neighbourhood is known,
+~19% from the city alone, and 8 in 10 asking prices fall within −28% to +37%
+of the estimate, the range the demo shows.
 <!-- /live:summary -->
 
 The test used to be a random 20% of listings, which made the model look better

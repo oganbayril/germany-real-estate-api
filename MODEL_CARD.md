@@ -71,15 +71,15 @@ median % error for the kind of request is what `/predict` returns as
 `typical_error_pct`, next to a `price_range` (below).
 
 <!-- live:grades -->
-The live model, retrained 26 December 2026 on 7,213 cleaned listings (1,338 in the
-hold-out):
+The live model, retrained 26 December 2026 and graded on all 7,213 cleaned listings,
+each by a model that saw nothing from the day it was scraped:
 
 | request | median APE | 8 in 10 asking prices, relative to the estimate |
 |---|---|---|
-| quarter or postal code, floor and energy class | 16.3 % | −29% to +37% |
-| quarter, no floor or energy class | 18.2 % | −31% to +43% |
-| city only | 19.2 % | −29% to +51% |
-| city, size and rooms only | 21.5 % | −32% to +61% |
+| quarter or postal code, floor and energy class | 16.0 % | −28% to +37% |
+| quarter, no floor or energy class | 18.5 % | −31% to +43% |
+| city only | 19.3 % | −31% to +45% |
+| city, size and rooms only | 22.0 % | −34% to +52% |
 <!-- /live:grades -->
 
 (This table is refreshed after each retrain by `scripts/update_docs.py`;
@@ -111,7 +111,8 @@ from mid-November to 26 December, the figure on all listings stayed between
 second is watched for changes in the market.
 
 <!-- live:newest -->
-Filled in by the next retrain.
+The 26 December 2026 retrain: 16.3 % on the 1,338 newest listings (16.0 % on all), which
+were listed 0.5 % below its estimates.
 <!-- /live:newest -->
 
 **Older listings still help.** Trained on everything before four dates in

@@ -21,10 +21,11 @@ MODEL = {
     "n_rows_total": 7213,
     "city_rows": {"berlin": 2000, "muenchen": 900, "hannover": 230},
     "model_label": "XGBoost",
-    "holdout_method": "time",
+    "holdout_method": "scrape_day",
     "card_facts": {"used": False, "reason": "not used yet: 198 of 1000"},
     "metrics": {
         **{grade: {"median_ape_pct": 16.3, "n": 1338} for grade, _ in docs.GRADES},
+        "newest": {"median_ape_pct": 16.1, "n": 1338, "listed_vs_estimate_pct": -0.5},
         "ranges": {grade: _BAND for grade, _ in docs.GRADES},
     },
 }
@@ -38,6 +39,8 @@ def test_blocks_quote_the_model() -> None:
     assert "−29% to +37%" in blocks["summary"]
     assert "Berlin 28%, Hannover only 230" in blocks["sample"]
     assert "198 of 1000" in blocks["card-facts"]
+    assert "16.1 % on the 1,338 newest" in blocks["newest"]
+    assert "0.5 % below its estimates" in blocks["newest"]
 
 
 @pytest.mark.parametrize("name", docs.FILES)
@@ -58,6 +61,7 @@ def test_only_marked_text_changes_and_twice_is_the_same(name: str) -> None:
     [
         {"n_rows_total": 12},
         {"holdout_method": "group"},
+        {"metrics": {k: v for k, v in MODEL["metrics"].items() if k != "newest"}},
         {"metrics": {}},
         {"metrics": {**MODEL["metrics"], "holdout": {"median_ape_pct": 0.0, "n": 1}}},
     ],

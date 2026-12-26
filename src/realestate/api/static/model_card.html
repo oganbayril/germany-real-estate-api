@@ -269,7 +269,7 @@
     </p>
     <p id="rangeNote" hidden>
       Because one number hides all of that, the estimator also shows a
-      <strong>likely range</strong>: tested on the newest listings,
+      <strong>likely range</strong>: in testing,
       <span id="rangeShare">8 in 10</span> asking prices fell inside it. For a flat
       with a known quarter it runs from about <strong id="rangeLow">—</strong> to
       <strong id="rangeHigh">—</strong> around the estimate<span id="rangeCity"></span>.
@@ -282,6 +282,7 @@
       of the listings and is graded on the rest, which it has never seen. The
       live model is then retrained on all of them.
     </p>
+    <p class="muted" id="newestNote" hidden></p>
   </div>
 
   <div class="card">
@@ -478,9 +479,14 @@ function render(m) {
     }
     $('rangeNote').hidden = false;
   }
-  // The graded copy is fit on the train split only; the deployed model is refit
-  // on every row (see model/train.py), so n_rows_total really is what it learned from.
-  if (holdout.n && m.n_rows_total) {
+  // The graded copies never saw the listings they were graded on; the deployed model is
+  // refit on every row (see model/train.py), so n_rows_total really is what it learned from.
+  if (holdout.n && m.holdout_method === 'scrape_day') {
+    $('testNote').textContent = 'How these numbers are measured: each of the ' + fmtInt(holdout.n) +
+      ' listings was priced once by a test copy of the model that had seen nothing from the day ' +
+      'it was collected. Flats collected together resemble each other, so leaving the whole day ' +
+      'out keeps the test honest. The live model was then retrained on all of them.';
+  } else if (holdout.n && m.n_rows_total) {
     const graded = m.holdout_method === 'time'
       ? 'learned from the older listings and was graded on the ' + fmtInt(holdout.n) +
         ' newest, which it had never seen: the same position the live model is in when it ' +
@@ -490,6 +496,16 @@ function render(m) {
     $('testNote').textContent = 'How these numbers are measured: a test copy of the model ' + graded +
       ' The live model was then retrained on all ' + fmtInt(m.n_rows_total) +
       ' listings, so it has learned from slightly more than the version that was tested.';
+  }
+  const newest = m.metrics?.newest;
+  if (newest) {
+    const off = Math.round(newest.listed_vs_estimate_pct);
+    $('newestNote').textContent = 'Prices also move over time, so the ' + fmtInt(newest.n) +
+      ' newest listings are checked separately, with a copy that learned only from the older ones: ' +
+      'half its estimates were within ±' + Math.round(newest.median_ape_pct) + '%, and these flats were listed ' +
+      (off === 0 ? 'about where it expected.'
+        : 'about ' + Math.abs(off) + '% ' + (off < 0 ? 'below' : 'above') + ' what it expected.');
+    $('newestNote').hidden = false;
   }
   if (m.card_facts?.used) {
     document.querySelectorAll('.cardFactsUsed').forEach((el) => { el.hidden = false; });

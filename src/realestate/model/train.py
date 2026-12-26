@@ -6,7 +6,7 @@ pass the numeric + flag columns straight through, fit a regressor on
 (see ``select_model``): every candidate is cross-validated on the training split
 only, ranked by city-only error first, and the live model's type is kept unless
 another beats it by a clear margin -- so the deployed type doesn't flip on noise.
-The hold-out split is never used for choosing, so its metrics stay honest.
+The newest listings are never used for choosing.
 
 Every scraped listing has a district and postal code, but a request often has
 neither (the demo page has no postal-code field). So every fit also sees copies
@@ -16,17 +16,20 @@ as a missing one: both fall back to what the model knows at the coarser level.
 The same goes for floor and energy class, which a visitor often can't fill in.
 
 Metrics are reported in euro terms (predictions are exponentiated back from log
-space): out-of-fold cross-validation on the training split for a stable estimate,
-plus a held-out test split, graded once per amount of detail a request can carry
-(see ``_holdout_grades``).
+space), in two ways:
 
-The hold-out is meant to say how the deployed model does on listings it has
-never seen, so it is *not* a random sample (see ``split_holdout``): it is the
-newest listings, minus any that are the same flat as a training listing (same
-address and size, typically relisted at a new price). On the Dec 2026 data a
-random split read ~2 points better than this -- that was the optimism. CV
-folds are grouped the same way. From the hold-out residuals come the price
-ranges the API quotes (``_price_ranges``).
+- ``holdout*``, the published grades: every listing is priced once by a model
+  that saw nothing from the day it was scraped, nor the same flat relisted (see
+  ``grading_folds``), once per amount of detail a request can carry. Flats one
+  scrape finds in one neighbourhood resemble each other, so splitting listings
+  at random reads ~2 points better than a flat nobody has scraped yet gets. The
+  residuals also give the price ranges the API quotes (``_price_ranges``).
+- ``newest*``, the early warning: a model that learned from the older listings
+  only, graded on the newest (see ``split_holdout``). When asking prices move,
+  these are listed above or below its estimates (``listed_vs_estimate_pct``).
+
+Choosing the model type uses cross-validation on the older listings only, so
+the newest ones take no part in any choice.
 The artifact that gets saved is refit on *all* rows.
 """
 
@@ -61,6 +64,16 @@ from realestate.model.candidates import CANDIDATES, DEFAULT_MODEL, XGB_PARAMS
 __all__ = ["XGB_PARAMS", "build_pipeline", "select_model", "train_model"]
 
 log = logging.getLogger(__name__)
+
+
+# The newest listings differ from the rest even in a flat market: at six dates
+# in Nov-Dec 2026 they were listed 0.5-3.3% below a model of the older ones and
+# read up to 2.5 points worse. Past these, the retrain email says to look.
+MOVED_PCT = 5.0
+MOVED_ERROR_PTS = 4.0
+
+# (positions to fit on, positions to grade) per fold
+Folds = list[tuple[np.ndarray, np.ndarray]]
 
 
 @dataclass
@@ -119,13 +132,12 @@ def listing_groups(df: pd.DataFrame) -> pd.Series:
 def split_holdout(
     df: pd.DataFrame, groups: np.ndarray, *, test_size: float, seed: int
 ) -> tuple[np.ndarray, np.ndarray, str]:
-    """Positions of the training and hold-out rows, and how they were chosen.
+    """Positions of the older and the newest rows, and how they were chosen.
 
-    ``time``: the hold-out is the newest ``test_size`` of the listings by
-    ``first_seen_at``, without the ones that are the same flat as a training
-    listing -- the deployed model's real situation, pricing flats listed after
-    its data. ``group`` (no dates, e.g. the bundled sample): a random split
-    that still keeps each flat on one side.
+    ``time``: the newest ``test_size`` of the listings by ``first_seen_at``,
+    without the ones that are the same flat as an older listing. ``group`` (no
+    dates, e.g. the bundled sample): a random split that still keeps each flat
+    on one side.
     """
     seen = df.get("first_seen_at")
     if seen is not None and seen.notna().all():
@@ -139,6 +151,24 @@ def split_holdout(
     splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
     train, test = next(splitter.split(df, groups=groups))
     return train, test, "group"
+
+
+def grading_folds(df: pd.DataFrame, groups: np.ndarray, *, n_splits: int) -> tuple[Folds, str]:
+    """Folds that hold out every listing once, and what they keep together.
+
+    ``scrape_day``: all listings first seen on one day (a scrape never runs past
+    midnight UTC). The rest is what the model learns from, minus other listings
+    of the held-out flats. ``group`` (no dates, or too few days): each flat.
+    """
+    seen = df.get("first_seen_at")
+    if seen is not None and seen.notna().all():
+        days = pd.to_datetime(seen, utc=True).dt.strftime("%Y-%m-%d").to_numpy()
+        if len(set(days)) >= n_splits:
+            folds = GroupKFold(n_splits=n_splits).split(df, groups=days)
+            return [(fit[~np.isin(groups[fit], groups[val])], val) for fit, val in folds], (
+                "scrape_day"
+            )
+    return list(GroupKFold(n_splits=n_splits).split(df, groups=groups)), "group"
 
 
 def build_pipeline(model_type: str = DEFAULT_MODEL) -> Pipeline:
@@ -204,11 +234,9 @@ def _metrics(y_true_log: np.ndarray, y_pred_log: np.ndarray) -> dict[str, float]
     }
 
 
-def _holdout_grades(
-    pipe: Pipeline, x: pd.DataFrame, y: np.ndarray
-) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, Any]]]:
-    """Grade the hold-out once per amount of information a request can carry,
-    and measure the price range each one needs.
+def _requests(x: pd.DataFrame) -> dict[str, tuple[np.ndarray, pd.DataFrame]]:
+    """The listings as requests carrying less and less information: grade name
+    -> (which listings it is graded on, all of them as that request).
 
     ``holdout`` is the listings as scraped (postal code included). The demo
     page has no postal-code field: it sends a quarter (``_quarter``, graded on
@@ -220,40 +248,73 @@ def _holdout_grades(
     model that uses them isn't graded on knowing more than it will be told.
     What the facts add is graded separately, on the listings that have them.
     """
-    as_scraped = x
-    x = _without_card_facts(x)
-    requests = {"holdout": (x, y), "holdout_city_only": (_blank(x, LOCATION_DROPOUT[-1]), y)}
+    bare = _without_card_facts(x)
+    every = np.ones(len(x), dtype=bool)
+    requests = {
+        "holdout": (every, bare),
+        "holdout_city_only": (every, _blank(bare, LOCATION_DROPOUT[-1])),
+    }
     for name, column, blanked in (
         ("holdout_quarter", "quarter", ["postal_prefix"]),
         ("holdout_district_only", "district", ["postal_prefix", "quarter"]),
     ):
-        has = x[column].notna().to_numpy()
-        if has.sum() >= MIN_DISTRICT_ONLY_ROWS:
-            requests[name] = (_blank(x[has], blanked), y[has])
-    grades: dict[str, dict[str, float]] = {}
-    ranges: dict[str, dict[str, Any]] = {}
-    for name, (rows, target) in requests.items():
-        for grade, request in ((name, rows), (f"{name}_no_details", _without_details(rows))):
-            predicted = pipe.predict(request)
-            grades[grade] = _metrics(target, predicted)
-            ranges[grade] = _price_ranges(target - predicted)
-    if facts := _card_facts_in(as_scraped):
-        has = as_scraped[facts].notna().any(axis=1).to_numpy()
-        if has.sum() >= MIN_DISTRICT_ONLY_ROWS:
-            grades["holdout_card_facts"] = _metrics(y[has], pipe.predict(as_scraped[has]))
-            grades["holdout_card_facts_hidden"] = _metrics(y[has], pipe.predict(x[has]))
+        requests[name] = (x[column].notna().to_numpy(), _blank(bare, blanked))
+    for name, (has, rows) in list(requests.items()):
+        requests[f"{name}_no_details"] = (has, _without_details(rows))
+    if facts := _card_facts_in(x):
+        has = x[facts].notna().any(axis=1).to_numpy()
+        requests["holdout_card_facts"] = (has, x)
+        requests["holdout_card_facts_hidden"] = (has, bare)
+    return {k: v for k, v in requests.items() if v[0].sum() >= MIN_DISTRICT_ONLY_ROWS}
+
+
+def _holdout_grades(
+    x: pd.DataFrame, y: np.ndarray, model_type: str, folds: Folds
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, Any]]]:
+    """Grade every kind of request on the whole of ``x``, each row by the fold
+    model that didn't see it, and measure the price range each kind needs."""
+    requests = _requests(x)
+    predicted = {name: np.empty(len(y)) for name in requests}
+    for fit_idx, val_idx in folds:
+        pipe = _fit(x.iloc[fit_idx], y[fit_idx], model_type)
+        for name, (_, rows) in requests.items():
+            predicted[name][val_idx] = pipe.predict(rows.iloc[val_idx])
+    grades = {n: _metrics(y[has], predicted[n][has]) for n, (has, _) in requests.items()}
+    ranges = {
+        n: _price_ranges((y - predicted[n])[has])
+        for n, (has, _) in requests.items()
+        if not n.startswith("holdout_card_facts")
+    }
     return grades, ranges
+
+
+def _newest_grades(
+    x: pd.DataFrame, y: np.ndarray, model_type: str, older: np.ndarray, newest: np.ndarray
+) -> dict[str, dict[str, float]]:
+    """Grade the newest listings with a model that learned from the older ones."""
+    pipe = _fit(x.iloc[older], y[older], model_type)
+    rows = _without_card_facts(x.iloc[newest])
+    grades = {}
+    for name, request in (
+        ("newest", rows),
+        ("newest_city_only", _blank(rows, LOCATION_DROPOUT[-1])),
+    ):
+        predicted = pipe.predict(request)
+        grades[name] = _metrics(y[newest], predicted)
+        grades[name]["listed_vs_estimate_pct"] = float(
+            np.expm1(np.median(y[newest] - predicted)) * 100
+        )
+    return grades
 
 
 def _price_ranges(residuals: np.ndarray) -> dict[str, Any]:
     """The range around an estimate that held ``RANGE_LEVEL`` of the hold-out's
     asking prices, as log offsets (true = estimate * exp(offset)).
 
-    One range per amount of detail, for every city. Checked on the Dec 2026
-    data by training on the older 90% and quoting for the newest 10%: this
-    held 80.1% of their asking prices. Per-city ranges (shrunk towards this
-    one) held only 76% -- a city's few dozen hold-out listings are too few to
-    set its own -- so they were dropped.
+    One range per amount of detail, for every city. Checked at six dates in
+    Nov-Dec 2026 by measuring it on the older 80% and quoting it for the newest
+    20%: it held 74-81% of their asking prices, 80% on the latest data. Per-city
+    ranges (shrunk towards this one) held less, so they were dropped.
     """
     q = [(1 - RANGE_LEVEL) / 2, (1 + RANGE_LEVEL) / 2]
     low, high = (float(v) for v in np.quantile(residuals, q))
@@ -292,9 +353,6 @@ class Selection:
                 for name, m in self.scores.items()
             },
         }
-
-
-Folds = list[tuple[np.ndarray, np.ndarray]]
 
 
 def _cv_metrics(
@@ -454,15 +512,12 @@ def train_model(
     y = feats[TARGET].to_numpy()
     rows = df.loc[feats.index]
     groups = listing_groups(rows).to_numpy()
-    train_pos, test_pos, holdout_method = split_holdout(
-        rows, groups, test_size=test_size, seed=seed
-    )
-    x_tr, x_te = x.iloc[train_pos], x.iloc[test_pos]
-    y_tr, y_te = y[train_pos], y[test_pos]
+    train_pos, test_pos, split_method = split_holdout(rows, groups, test_size=test_size, seed=seed)
+    x_tr, y_tr = x.iloc[train_pos], y[train_pos]
     log.info(
-        "hold-out: %d %s listings (%d dropped as relistings of a training flat)",
+        "set aside from choosing: %d %s listings (%d dropped as relistings of a training flat)",
         len(test_pos),
-        "newest" if holdout_method == "time" else "grouped random",
+        "newest" if split_method == "time" else "grouped random",
         len(feats) - len(train_pos) - len(test_pos),
     )
 
@@ -487,10 +542,13 @@ def train_model(
     )
     log.info("condition / rented out: %s", card_facts.reason)
     if not card_facts.used:
-        x, x_tr, x_te = (part[FEATURE_COLUMNS] for part in (x, x_tr, x_te))
+        x = x[FEATURE_COLUMNS]
 
-    holdout_pipe = _fit(x_tr, y_tr, chosen)
-    holdout_grades, price_ranges = _holdout_grades(holdout_pipe, x_te, y_te)
+    folds_by_day, holdout_method = grading_folds(rows, groups, n_splits=cv_folds)
+    holdout_grades, price_ranges = _holdout_grades(x, y, chosen, folds_by_day)
+    newest_grades = (
+        _newest_grades(x, y, chosen, train_pos, test_pos) if split_method == "time" else {}
+    )
 
     # the deployed artifact is refit on every row
     final_pipe = _fit(x, y, chosen)
@@ -502,7 +560,7 @@ def train_model(
         "target": TARGET,
         "n_rows_total": int(len(feats)),
         "n_rows_train": int(len(x_tr)),
-        "n_rows_test": int(len(x_te)),
+        "n_rows_test": int(len(test_pos)),
         "holdout_method": holdout_method,
         "cv_folds": folds,
         "test_size": test_size,
@@ -530,6 +588,7 @@ def train_model(
         "cv": scores["cv"],
         "cv_city_only": scores["cv_city_only"],
         **holdout_grades,
+        **newest_grades,
         # not a grade: the price range per grade, read by the API
         "ranges": price_ranges,
     }
@@ -539,6 +598,22 @@ def train_model(
 def grades(metrics: dict[str, Any]) -> dict[str, dict[str, float]]:
     """The graded splits of a metrics dict, without the non-grade entries."""
     return {k: v for k, v in metrics.items() if isinstance(v, dict) and "median_ape_pct" in v}
+
+
+def newest_check(metrics: dict[str, Any]) -> tuple[str, bool] | None:
+    """How the newest listings compare with all of them, in a sentence, and
+    whether they stand out enough for a person to look. None without dates."""
+    newest = metrics.get("newest")
+    if newest is None:
+        return None
+    listed, error = newest["listed_vs_estimate_pct"], newest["median_ape_pct"]
+    overall = metrics["holdout"]["median_ape_pct"]
+    moved = abs(listed) >= MOVED_PCT or error - overall >= MOVED_ERROR_PTS
+    text = (
+        f"newest {newest['n']} listings, priced by a model of the older ones: median APE "
+        f"{error:.1f}% (all listings {overall:.1f}%), listed {listed:+.1f}% vs its estimates"
+    )
+    return (f"{text}. CHECK: prices or listings may have changed" if moved else text), moved
 
 
 class TrainingBlocked(RuntimeError):
@@ -557,9 +632,11 @@ def check_not_worse(
     current ``latest`` artifact.
     Skipped when there is no current model, when it was the sample bootstrap
     (180 Berlin-only rows -- not a fair yardstick for a model on real data), or
-    when the two were graded on differently chosen hold-outs: the newest-
-    listings hold-out reads ~2 points worse than the old random one for the
-    same model, and that is the harder test, not a worse model.
+    when the two were graded on differently chosen hold-outs: holding out whole
+    scrape days reads ~2 points worse than the old random split for the same
+    model, and that is the harder test, not a worse model. The newest-listings
+    grade is not compared: when the market moves it gets worse, and that is when
+    a fresh model is needed most.
     """
     current = registry.latest_version()
     if current is None:
@@ -669,7 +746,9 @@ def _print_report(result: TrainResult, saved_to: str) -> None:
     print(_selection_table(selection))
     print(selection["reason"])
     print(f"condition / rented out: {result.metadata['card_facts']['reason']}")
-    print(f"hold-out: {result.metadata['holdout_method']} split")
+    print(f"held out by: {result.metadata['holdout_method']}")
+    if check := newest_check(result.metrics):
+        print(check[0])
     ranges = result.metrics.get("ranges", {})
     for split, m in grades(result.metrics).items():
         if split == "cv_city_only":  # already in the candidates table
@@ -778,12 +857,16 @@ def main(argv: list[str] | None = None) -> int:
     hold = result.metrics["holdout"]
     city = result.metrics["holdout_city_only"]
     selection = result.metadata["selection"]
+    newest, moved = newest_check(result.metrics) or ("no first-seen dates", False)
+    subject = "retrained, switched model type" if selection["switched"] else "retrained"
     _notify(
-        "retrained, switched model type" if selection["switched"] else "retrained",
+        f"{subject}, check the newest listings" if moved else subject,
         f"{result.metadata['model_label']} on rows={result.metadata['n_rows_total']}: "
-        f"{result.metadata['holdout_method']} hold-out median APE {hold['median_ape_pct']:.1f}% "
+        f"{result.metadata['holdout_method']} hold-out of all listings, median APE "
+        f"{hold['median_ape_pct']:.1f}% "
         f"(city-only {city['median_ape_pct']:.1f}%), "
         f"MAE EUR {hold['mae_eur']:,.0f} R2(log) {hold['r2_log']:.3f}\n"
+        f"{newest}\n"
         f"{selection['reason']}\n"
         f"condition / rented out: {result.metadata['card_facts']['reason']}\n\n"
         f"{_selection_table(selection)}\n\n{saved_to}",

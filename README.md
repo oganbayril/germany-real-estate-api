@@ -149,11 +149,13 @@ forest, linear regression) by cross-validation on the training split, ranked by
 city-only error, keeping the live type unless another wins by a clear margin —
 see [MODEL_CARD.md](MODEL_CARD.md#model-selection).
 
-Metrics are reported in euros (predictions exponentiated back from log): the
-hold-out is the newest 20 % of listings, so the model is graded the way it is
-used (on flats listed after it was trained), plus 5-fold CV on the older 80 %.
-Both keep each flat's relistings on one side. The hold-out also sets an 80 %
-price range per kind of request. The saved artifact is refit on every row.
+Metrics are reported in euros (predictions exponentiated back from log). The
+published error covers every listing, each priced once by a model that saw
+nothing from the day it was scraped; it also sets an 80 % price range per kind
+of request. The newest 20 % are graded separately, by a model of the older ones,
+to notice when the market moves. 5-fold CV on the older 80 % picks the model
+type. All three keep each flat's relistings on one side, and the saved artifact
+is refit on every row.
 
 `model/registry.py` versions artifacts under `models/<UTC-timestamp>/`
 (`model.joblib` + `metrics.json` + `metadata.json`), with a `latest.txt` pointer.

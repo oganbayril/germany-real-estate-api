@@ -217,13 +217,13 @@ def test_guard_blocks_city_only_regression() -> None:
 
 
 def test_guard_does_not_compare_differently_chosen_holdouts() -> None:
-    # The newest-listings hold-out reads ~2 pts worse than the old random one for
+    # Holding out whole scrape days reads ~2 pts worse than the old random split for
     # the same model; the first retrain under it must not be blocked for that.
     _live_model(12.5)  # no holdout_method recorded: a random split
-    check_not_worse(_new(16.1), max_regression_pts=3.0, holdout_method="time")
-    _live_model(12.5, holdout_method="time")
+    check_not_worse(_new(16.1), max_regression_pts=3.0, holdout_method="scrape_day")
+    _live_model(12.5, holdout_method="scrape_day")
     with pytest.raises(TrainingBlocked):
-        check_not_worse(_new(16.1), max_regression_pts=3.0, holdout_method="time")
+        check_not_worse(_new(16.1), max_regression_pts=3.0, holdout_method="scrape_day")
 
 
 # -- a hold-out that means what it says -----------------------------------------
@@ -235,7 +235,7 @@ def _dated(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def test_holdout_is_the_newest_listings_when_dates_are_known(
+def test_the_newest_listings_are_set_aside_when_dates_are_known(
     synthetic_listings: pd.DataFrame,
 ) -> None:
     df = _dated(synthetic_listings)
@@ -245,8 +245,54 @@ def test_holdout_is_the_newest_listings_when_dates_are_known(
     assert df["first_seen_at"].iloc[test].min() > df["first_seen_at"].iloc[train].max()
     assert not set(groups[train]) & set(groups[test])
 
+
+def test_every_listing_is_graded_by_a_model_that_missed_its_scrape_day(
+    synthetic_listings: pd.DataFrame,
+) -> None:
+    df = _dated(synthetic_listings)
+    df.loc[df.index[-1], ["city", "address", "living_area_sqm"]] = df.loc[
+        df.index[0], ["city", "address", "living_area_sqm"]
+    ]  # the first flat, listed again on the last day
+    groups = train_mod.listing_groups(df).to_numpy()
+    days = df["first_seen_at"].dt.date.to_numpy()
+    folds, method = train_mod.grading_folds(df, groups, n_splits=5)
+    assert method == "scrape_day"
+    assert sorted(np.concatenate([val for _, val in folds])) == list(range(len(df)))
+    for fit, val in folds:
+        assert not set(days[fit]) & set(days[val])
+        assert not set(groups[fit]) & set(groups[val])
+
     result = train_model(df, seed=0)
-    assert result.metadata["holdout_method"] == "time"
+    assert result.metadata["holdout_method"] == "scrape_day"
+    assert result.metrics["holdout"]["n"] == len(df)
+    assert result.metrics["newest"]["n"] == result.metadata["n_rows_test"] < len(df) / 4
+
+
+def test_grading_without_enough_scrape_days_keeps_each_flat_together(
+    synthetic_listings: pd.DataFrame,
+) -> None:
+    df = _dated(synthetic_listings)
+    df["first_seen_at"] = df["first_seen_at"].min()
+    groups = train_mod.listing_groups(df).to_numpy()
+    folds, method = train_mod.grading_folds(df, groups, n_splits=5)
+    assert method == "group"
+    assert all(not set(groups[fit]) & set(groups[val]) for fit, val in folds)
+
+
+def test_a_price_jump_shows_up_in_the_newest_listings(synthetic_listings: pd.DataFrame) -> None:
+    df = _dated(synthetic_listings)
+    steady = train_model(df, seed=0).metrics
+    text, moved = train_mod.newest_check(steady)
+    assert not moved
+    assert "CHECK" not in text
+
+    df.loc[df.index[int(len(df) * 0.8) :], "price_eur"] *= 1.15
+    jumped = train_model(df, seed=0).metrics
+    text, moved = train_mod.newest_check(jumped)
+    assert moved
+    assert "CHECK" in text
+    assert 9 < jumped["newest"]["listed_vs_estimate_pct"] < 21
+    assert train_mod.newest_check({"holdout": steady["holdout"]}) is None  # no dates
 
 
 def test_a_relisted_flat_never_sits_on_both_sides(synthetic_listings: pd.DataFrame) -> None:
@@ -443,7 +489,7 @@ def test_no_district_only_grade_from_a_handful_of_listings(
     synthetic_listings: pd.DataFrame,
 ) -> None:
     df = synthetic_listings.assign(district=None)
-    df.loc[df.index[:40], "district"] = "A"  # ~8 of them land in the hold-out
+    df.loc[df.index[:40], "district"] = "A"  # fewer than the 50 a grade needs
     assert "holdout_district_only" not in train_model(df, seed=0).metrics
 
 
@@ -641,7 +687,7 @@ def test_train_command_saves_reports_and_emails(
     assert train_mod.main(["--email"]) == 0
     assert registry.latest_version() is not None
     assert sent[0][0].startswith("retrained")
-    assert "hold-out median APE" in sent[0][1]
+    assert "hold-out of all listings, median APE" in sent[0][1]
 
 
 def test_train_command_reports_a_skipped_retrain(

@@ -20,6 +20,7 @@ from typing import Annotated
 
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -97,6 +98,9 @@ app = FastAPI(title="Germany Real-Estate Price API", version=__version__, lifesp
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
+# oganbayril.com shows the live model's figures, read from /model in the
+# visitor's browser. Everything here is public; this only lets that page read it.
+app.add_middleware(CORSMiddleware, allow_origins=["https://oganbayril.com"], allow_methods=["GET"])
 
 _STATIC = Path(__file__).parent / "static"
 # LinkedIn and other crawlers cache og:image by URL and don't re-fetch it even

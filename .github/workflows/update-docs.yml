@@ -1,0 +1,32 @@
+name: Update docs
+
+# Saturday's retrain on the VPS is done by about 05:10 UTC. If it was skipped,
+# /model still shows the old model, nothing changes and nothing is committed.
+on:
+  schedule:
+    - cron: "17 8 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-docs
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Refresh the live numbers
+        run: python3 scripts/update_docs.py
+
+      - name: Commit if anything changed
+        run: |
+          git diff --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Docs: numbers from the latest retrain" -- README.md MODEL_CARD.md
+          git push

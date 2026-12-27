@@ -38,8 +38,8 @@ bot wall). Fields therefore come from the results cards only.
   language) and [/model](https://germany-real-estate.oganbayril.com/model) (JSON).
 - **Bootstrap:** a fresh deployment with an empty database (fewer than
   `RE_MIN_TRAIN_ROWS`, default 200) trains on the bundled
-  `sample/listings_sample.csv` (180 rows, Berlin only) until enough real data
-  exists.
+  `sample/listings_sample.csv` (180 rows: 60 each from Berlin, Hamburg and
+  Leipzig) until enough real data exists.
 
 ## Performance
 

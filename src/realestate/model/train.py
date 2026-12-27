@@ -631,7 +631,7 @@ def check_not_worse(
     Compares hold-out median % error, as scraped and city-only, against the
     current ``latest`` artifact.
     Skipped when there is no current model, when it was the sample bootstrap
-    (180 Berlin-only rows -- not a fair yardstick for a model on real data), or
+    (180 rows, 3 cities -- not a fair yardstick for a model on real data), or
     when the two were graded on differently chosen hold-outs: holding out whole
     scrape days reads ~2 points worse than the old random split for the same
     model, and that is the harder test, not a worse model. The newest-listings

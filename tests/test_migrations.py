@@ -96,3 +96,45 @@ def test_floor_and_property_type_are_repaired(alembic_config: Config) -> None:
         "known": (3, None, "apartment"),
         "noraw": (None, None, "apartment"),
     }
+
+
+def test_frankfurt_districts_and_mistyped_postcodes_are_repaired(alembic_config: Config) -> None:
+    from sqlalchemy import text
+
+    command.upgrade(alembic_config, "c9d2a7f4e1b8")
+    engine = create_engine(get_settings().database_url)
+    rows = {
+        "city": ("frankfurt", "Frankfurt am Main", "60438"),
+        "real": ("frankfurt", "Innenstadt IV", "60318"),
+        "short": ("hamburg", "Hamburg (2258)", None),
+        "space": ("leipzig", "Leipzig (04275 )", None),
+        "place": ("berlin", "Pankow (10405 )", None),
+        "fine": ("berlin", "Mitte", "10553"),
+        "none": ("berlin", None, "13158"),
+    }
+    with engine.begin() as conn:
+        for expose_id, (city, district, postal) in rows.items():
+            conn.execute(
+                text(
+                    "INSERT INTO listings (expose_id, city, district, postal_code, property_type,"
+                    " listing_status, first_seen_at, last_seen_at)"
+                    " VALUES (:e, :c, :d, :p, 'apartment', 'active', CURRENT_TIMESTAMP,"
+                    " CURRENT_TIMESTAMP)"
+                ),
+                {"e": expose_id, "c": city, "d": district, "p": postal},
+            )
+
+    command.upgrade(alembic_config, "head")
+    with engine.connect() as conn:
+        query = text("SELECT expose_id, district, postal_code FROM listings")
+        got = {r[0]: tuple(r[1:]) for r in conn.execute(query)}
+    engine.dispose()
+    assert got == {
+        "city": (None, "60438"),
+        "real": ("Innenstadt IV", "60318"),
+        "short": (None, None),
+        "space": (None, "04275"),
+        "place": ("Pankow", "10405"),
+        "fine": ("Mitte", "10553"),
+        "none": (None, "13158"),
+    }

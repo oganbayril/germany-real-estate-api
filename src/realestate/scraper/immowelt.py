@@ -27,7 +27,7 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 from realestate.cities import CITIES
 from realestate.config import get_settings
-from realestate.data.features import is_city_name
+from realestate.data.features import is_city_name, split_postcode
 from realestate.scraper.base import Fetcher, LayoutChanged, Record, SearchTask
 from realestate.scraper.card_details import card_details, parse_floor, property_type
 
@@ -58,6 +58,7 @@ def _fetchable(url: str) -> bool:
 
 
 _NUM_RE = re.compile(r"-?\d[\d.]*(?:,\d+)?")
+_THOUSANDS_RE = re.compile(r"-?[1-9]\d{0,2}(?:\.\d{3})+")  # "271.316", "1.995.000"
 _MIN_CARDS_FOR_LAYOUT_CHECK = 5
 _KEYFACTS_RE = re.compile(r"\d\s*(?:Zimmer|m²)")
 
@@ -331,14 +332,14 @@ def _price(card: LexborNode) -> float | None:
     node = card.css_first("[data-testid='cardmfe-price-testid']")
     if node is None:
         return None
-    # aria-label is the clean integer, e.g. "170000 €"
+    # aria-label is the plain number, e.g. "170000 €" (or "271316.85 €": see _num)
     return _num(node.attributes.get("aria-label")) or _num(node.text())
 
 
 def _keyfacts(text: str | None) -> tuple[float | None, float | None]:
     if not text:
         return None, None
-    rooms = _num(_search1(r"([\d,]+)\s*Zimmer", text))
+    rooms = _num(_search1(r"([\d.,]+)\s*Zimmer", text))
     area = _num(_search1(r"([\d.,]+)\s*m", text))
     return rooms, area
 
@@ -346,10 +347,9 @@ def _keyfacts(text: str | None) -> tuple[float | None, float | None]:
 def _split_address(text: str | None) -> tuple[str | None, str | None]:
     if not text:
         return None, None
-    postal = _search1(r"\((\d{5})\)", text)
-    without_postal = re.sub(r"\s*\(\d{5}\)\s*$", "", text).strip(" ,")
+    without_postal, postal = split_postcode(text)
     # district = last comma-separated segment (the others are street / quarter)
-    district = without_postal.split(",")[-1].strip() or None
+    district = without_postal.strip(" ,").split(",")[-1].strip() or None
     return district, postal
 
 
@@ -371,6 +371,13 @@ def _search1(pattern: str, text: str) -> str | None:
 
 
 def _num(raw: object) -> float | None:
+    """The first number in ``raw``, written the German way or the plain way.
+
+    A dot is a thousands separator in the visible text ("271.316,85 €") but a
+    decimal point in a machine-written label ("271316.85 €"). Dropping it there
+    makes a price with cents 100x too large. It separates thousands only if a
+    decimal comma follows or every group after it has exactly three digits.
+    """
     if raw is None:
         return None
     if isinstance(raw, int | float):
@@ -378,7 +385,9 @@ def _num(raw: object) -> float | None:
     match = _NUM_RE.search(str(raw))
     if not match:
         return None
-    token = match.group(0).replace(".", "").replace(",", ".")
+    token = match.group(0)
+    if "," in token or _THOUSANDS_RE.fullmatch(token):
+        token = token.replace(".", "").replace(",", ".")
     try:
         return float(token)
     except ValueError:

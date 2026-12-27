@@ -172,6 +172,10 @@ def test_target_round_trip() -> None:
         (" München ", "muenchen", True),
         ("Mitte", "berlin", False),
         ("Hamburg-Nord", "hamburg", False),
+        ("Frankfurt am Main", "frankfurt", True),  # the slug is only "frankfurt"
+        ("Frankfurt", "frankfurt", True),
+        ("Frankfurter Berg", "frankfurt", False),
+        ("Potsdam", "potsdam", True),  # a city we don't know
         (None, "berlin", False),
     ],
 )

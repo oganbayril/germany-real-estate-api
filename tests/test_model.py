@@ -712,3 +712,34 @@ def test_train_command_emails_an_unexpected_crash(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(ConnectionError):
         train_mod.main(["--email"])
     assert sent == [("retrain failed", "ConnectionError: could not connect to server")]
+
+
+def test_a_blocked_dry_run_does_not_stop_the_retrain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from realestate.db.models import Base, Listing, ScrapeRun, utcnow
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    @contextmanager
+    def scope():
+        with Session(engine) as session:
+            yield session
+            session.commit()
+
+    monkeypatch.setattr("realestate.db.session.session_scope", scope)
+    with scope() as session:
+        session.add(Listing(expose_id="a", city="berlin", price_eur=300_000, living_area_sqm=60))
+        session.add(ScrapeRun(status="success", finished_at=utcnow()))
+        session.add(ScrapeRun(status="blocked", finished_at=utcnow(), dry_run=True))
+    assert len(train_mod._load_frame(False)) == 1
+
+    with scope() as session:  # a real one still does, whatever a dry run says after it
+        session.add(ScrapeRun(status="blocked", finished_at=utcnow()))
+        session.add(ScrapeRun(status="success", finished_at=utcnow(), dry_run=True))
+    with pytest.raises(TrainingBlocked, match="blocked"):
+        train_mod._load_frame(False)

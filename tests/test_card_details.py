@@ -74,6 +74,24 @@ def test_headline_facts(headline: str, expected: dict) -> None:
         ("Die Wohnung ist renovierungsbedürftig", "needs_renovation"),
         ("Unsanierte Altbauwohnung mit Potenzial", "needs_renovation"),
         ("Charmante und gepflegte Etagenwohnung", None),
+        # work still to be done
+        ("Die Wohnung muss renoviert werden.", "needs_renovation"),
+        ("Das Bad sollte saniert werden", "needs_renovation"),
+        ("Altbau, der saniert und modernisiert werden muss", "needs_renovation"),
+        ("Muss saniert, renoviert und modernisiert werden.", "needs_renovation"),
+        ("Die Wohnung wurde bisher nicht renoviert", "needs_renovation"),
+        ("Haus 2015 saniert. Die Wohnung muss renoviert werden.", "needs_renovation"),
+        ("Die Wohnung in ruhiger Lage muss renoviert wer...", "needs_renovation"),  # cut off
+        # work that may never happen, or is half done: not a fact either way
+        ("Kann nach Ihren Wünschen modernisiert werden", None),
+        ("Das Haus soll 2028 saniert werden", None),
+        ("Das Haus ist nicht vollständig saniert", None),
+        # nothing left to do
+        ("Sanierte Wohnung, muss nicht renoviert werden", "renovated"),
+        ("Frisch renoviert und kann sofort bezogen werden", "renovated"),
+        ("Wurde nicht nur renoviert, sondern neu geplant", "renovated"),
+        ("2020 saniert. Das müssen Sie gesehen haben!", "renovated"),
+        ("Sehr gepflegt und nicht renovierungsbedürftig", None),
     ],
 )
 def test_condition_from_snippet(snippet: str, expected: str | None) -> None:
@@ -113,6 +131,16 @@ def test_search_filter_outranks_a_year_in_the_text() -> None:
         ("", "Die Wohnung ist unvermietet", False),
         ("", "ist ab sofort bezugsfrei", False),
         ("", "Sie kann auch vermietet werden", None),
+        ("", "Die Wohnung ist nicht mehr vermietet", False),
+        ("", "Bis 2024 vermietet, jetzt frei", False),
+        ("", "Die Wohnung war zuletzt vermietet", None),
+        ("", "Bis 31.12.2024 vermietet", None),
+        ("", "Sie kann vermietet oder selbst genutzt werden", None),
+        ("", "Vermietet, daher nicht bezugsfrei", True),
+        ("", "Noch bis 2027 vermietet", True),
+        ("", "Das Haus wurde 2019 saniert und ist vermietet", True),
+        ("", "Die Wohnung ist vermietet und kann besichtigt werden", True),
+        ("", "Seit 2015 zuverlässig vermietet", True),
     ],
 )
 def test_rented_or_vacant(keyfacts: str, snippet: str, expected: bool | None) -> None:

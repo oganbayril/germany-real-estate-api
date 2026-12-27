@@ -189,8 +189,9 @@ VPS, then on the PC:
 
 ```powershell
 Copy-Item deploy\.scrape_local.env.example deploy\.scrape_local.env
-# edit it: RE_DB_PASSWORD from the VPS (grep RE_DATABASE_URL /opt/realestate/.env),
-#          RE_SMTP_PASSWORD (the shared Gmail app password)
+# edit it: VPS_SSH, RE_DB_PASSWORD from the VPS (grep RE_DATABASE_URL
+#          /opt/realestate/.env), the email addresses and RE_SMTP_PASSWORD
+#          (the shared Gmail app password)
 powershell -File deploy\scrape_local.ps1            # first run
 powershell -File deploy\register_scrape_task.ps1    # Mon/Wed/Fri, "start when available"
 ```

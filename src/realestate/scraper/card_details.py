@@ -12,7 +12,9 @@ Only derived facts leave this module. The snippet is the advertiser's own text
 and can contain names and phone numbers, so it is never stored.
 
 A key is present only when a source actually says something: a card that doesn't
-mention a balcony is *unknown*, not "no balcony". Leaving the key out also means
+mention a balcony is *unknown*, not "no balcony". The same goes for wording that
+could be read either way: the text isn't kept, so a wrong fact can't be corrected
+later, while a missing one can still be filled in. Leaving the key out also means
 a later sighting can't wipe what an earlier one established.
 """
 
@@ -34,11 +36,24 @@ _FILTER_FIELDS = {
 _PROPERTY_TYPES = {"penthouse": "penthouse", "loft": "loft", "maisonette": "maisonette"}
 
 _NEEDS_WORK_RE = re.compile(
-    r"(?:sanierungs|renovierungs|modernisierungs)bedürftig|\bunsaniert|\bunrenoviert", re.I
+    r"(?<!nicht )\b(?:sanierungs|renovierungs|modernisierungs)bedürftig"
+    r"|\bunsaniert|\bunrenoviert",
+    re.I,
 )
-_RENOVATED_RE = re.compile(
-    r"\b(?:kern|voll|komplett|frisch)?(?:saniert|renoviert|modernisiert)", re.I
+_RENOVATED = r"\b(?:kern|voll|komplett|frisch)?(?:saniert|renoviert|modernisiert)"
+_RENOVATED_RE = re.compile(_RENOVATED, re.I)
+# "(muss|kann|soll) renoviert werden", "saniert und modernisiert werden": work
+# still ahead, if it happens at all. The snippet can be cut off mid-word ("we...").
+_YET_TO_BE_DONE_RE = re.compile(
+    rf"(?:\bnicht\s+(?:mehr\s+)?)?{_RENOVATED}"
+    r"(?:(?:\s*[,/]\s*|\s+(?:und|oder|bzw\.)\s+)\w+)*"
+    r"\s+(?:zu\s+)?(?:werden\b|we\w*(?:\.\.\.|…)$)",
+    re.I,
 )
+_MUST_RE = re.compile(r"\b(?:muss|müssen|müssten?|sollten?)\b", re.I)
+_NOT_DONE_RE = re.compile(rf"\b(?:nicht|nie)\s+(?:mehr\s+)?{_RENOVATED}", re.I)
+# "nicht vollständig saniert": neither one nor the other
+_PARTLY_DONE_RE = re.compile(rf"\bnicht\s+(?!nur\b)\w+\s+{_RENOVATED}\w*", re.I)
 
 _YEAR = r"(1[89]\d\d|20\d\d)"
 _YEAR_RES = (
@@ -51,9 +66,23 @@ _YEAR_RES = (
 )
 
 _VACANT_RE = re.compile(
-    r"\bfrei ab sofort|\bbezugsfrei|\bleerstehend|\bunvermietet|\bnicht vermietet", re.I
+    r"\bfrei ab sofort|(?<!nicht )\bbezugsfrei|\bleerstehend|\bunvermietet"
+    r"|\bnicht (?:mehr |länger )?vermietet|\b(?:jetzt|nun|aktuell|derzeit) frei\b",
+    re.I,
 )
-_RENTED_RE = re.compile(r"\bvermietet(?:e[nrs]?)?\b(?!\s+werden)", re.I)
+_RENTED_RE = re.compile(r"\bvermietet(?:e[nrs]?)?\b", re.I)
+# Mentions of renting that don't say it is rented out now: in the past ("war
+# zuletzt vermietet"), until a date that may be over ("bis 2024 vermietet", but
+# "noch bis 2027 vermietet" is current), or as an option ("kann vermietet oder
+# selbst genutzt werden").
+_NOT_RENTED_NOW_RE = re.compile(
+    r"\b(?:war|waren|wurden?|zuletzt|bisher|bislang|früher|ehemals|zuvor)\s+"
+    r"(?:(?!(?:ist|sind|und)\b)[\w.]+\s+){0,4}vermietet\w*"
+    r"|(?<!noch )\bbis\s+(?:[\w./]+\s+){0,3}[\d./]*(?:(?:19|20)\d\d|kurzem)\s+vermietet\w*"
+    r"|\bvermietet(?:\s*(?:[,/]|\bund\b|\boder\b|\bbzw\.)\s*"
+    r"(?:(?!(?:kann|können|könnte|muss|soll|sollte|darf|wird|ist)\b)\w+\s+){1,3}?|\s+)werden\b",
+    re.I,
+)
 
 
 def card_details(
@@ -111,11 +140,26 @@ def _condition(headline: str, snippet: str) -> str | None:
         return "first_occupancy"
     if "Neubau" in headline:
         return "new_build"
-    if _NEEDS_WORK_RE.search(snippet):
+    if _NEEDS_WORK_RE.search(snippet) or any(
+        _is_needed(snippet, m) for m in _YET_TO_BE_DONE_RE.finditer(snippet)
+    ):
         return "needs_renovation"
-    if _RENOVATED_RE.search(snippet):
+    done = _YET_TO_BE_DONE_RE.sub(" ", snippet)
+    if _NOT_DONE_RE.search(done):
+        return "needs_renovation"
+    if _RENOVATED_RE.search(_PARTLY_DONE_RE.sub(" ", done)):
         return "renovated"
     return None
+
+
+def _is_needed(snippet: str, work: re.Match[str]) -> bool:
+    """Whether work yet to be done has to be ("muss renoviert werden"), rather
+    than could be ("kann ...") or needn't be ("muss nicht ...")."""
+    before = re.split(r"[.!?;]", snippet[: work.start()])[-1]
+    after = re.split(r"[.!?;]", snippet[work.end() :])[0]
+    if re.search(r"\bnicht\b", before + work.group(), re.I):
+        return False
+    return _MUST_RE.search(f"{before} {after}") is not None
 
 
 def _year_built(snippet: str) -> int | None:
@@ -128,6 +172,6 @@ def _year_built(snippet: str) -> int | None:
 def _is_rented(text: str) -> bool | None:
     if _VACANT_RE.search(text):
         return False
-    if _RENTED_RE.search(text):
+    if _RENTED_RE.search(_NOT_RENTED_NOW_RE.sub(" ", text)):
         return True
     return None

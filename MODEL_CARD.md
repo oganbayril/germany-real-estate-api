@@ -122,15 +122,15 @@ the last 8 weeks, 18.7 % with 6 and 19.1 % with 4. The oldest listing is from
 
 Hold-out is graded once per kind of request the API takes: as scraped; with
 the postal code removed (`holdout_quarter`); with only a district
-(`holdout_district_only`, on the ~18 % of listings that name one); with
+(`holdout_district_only`, on the ~10 % of listings that name one); with
 nothing below the city (`holdout_city_only`, what the demo sends unless a
 place is picked); and each again without floor and energy class
 (`_no_details`). `/predict` quotes the grade matching the request. The
-district-only grade is measured on a different and much smaller set (100-200
+district-only grade is measured on a different and much smaller set (about 700
 listings), so it isn't comparable with the rows above.
 
 Why it's graded separately: every scraped listing has a postal code and nearly
-all a quarter (only ~18 % name a district), so a model fit on them alone never sees a request without them. Up to
+all a quarter (only ~10 % name a district), so a model fit on them alone never sees a request without them. Up to
 `2026-10-10T04-03-47Z` that is exactly what happened: given only a city, the
 model fell back to roughly one price everywhere (about 3,500-4,400 EUR/m2 for
 a 70 m2 flat in München and Leipzig alike) and a city-only hold-out median APE

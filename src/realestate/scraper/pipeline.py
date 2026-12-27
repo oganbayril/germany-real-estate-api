@@ -22,7 +22,13 @@ from realestate.db.repository import (
 )
 from realestate.db.session import session_scope
 from realestate.scraper.base import LayoutChanged, Source
-from realestate.scraper.client import BlockedError, ScrapeClient, ScrapeError
+from realestate.scraper.client import (
+    BlockedError,
+    RateLimited,
+    RobotsUnavailable,
+    ScrapeClient,
+    ScrapeError,
+)
 from realestate.scraper.immowelt import ImmoweltSource
 
 log = logging.getLogger(__name__)
@@ -109,10 +115,13 @@ def run_scrape(
         raise
     finally:
         if status == "success" and stats.pages_fetched == 0:
-            # Nothing to scrape at all: discovery found no search pages, which
-            # is a blocked sitemap (it swallows the error) or a broken one.
+            # Nothing scraped at all: every page failed, or discovery found
+            # none, which is a blocked sitemap (it swallows the error) or a
+            # broken one.
             status = "blocked" if any(e.get("blocked") for e in client.request_log) else "failed"
-            error = "no search pages fetched: discovery found nothing to scrape"
+            error = "no search pages fetched: " + (
+                "; ".join(stats.errors[:5]) or "discovery found nothing to scrape"
+            )
         elif status == "success" and stats.pages_fetched >= 3 and stats.exposes_seen == 0:
             # pages loaded but nothing parsed out of any of them -> soft block
             status = "blocked"
@@ -190,6 +199,12 @@ def _run(
     for task in source.discover(lambda url: client.get(url).text):
         try:
             html = client.get(task.url).text
+        except RobotsUnavailable as exc:
+            stats.errors.append(str(exc))
+            log.error("stopping, what may be fetched isn't known: %s", exc)
+            return
+        except RateLimited:
+            raise  # every other page would be refused too
         except BlockedError as exc:
             blocked_in_a_row += 1
             if blocked_in_a_row >= MAX_CONSECUTIVE_BLOCKED:
@@ -198,7 +213,8 @@ def _run(
             log.warning("skipping blocked url, trying the next one: %s", task.url)
             continue
         except ScrapeError as exc:
-            stats.errors.append(f"search {task.url}: {exc}")
+            stats.errors.append(f"search {task.url}: {exc} (skipped)")
+            log.warning("skipping %s: %s", task.url, exc)
             continue
         blocked_in_a_row = 0
         stats.pages_fetched += 1

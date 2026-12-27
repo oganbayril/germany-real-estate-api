@@ -418,3 +418,83 @@ def test_scrape_command_exit_code_follows_the_run(
     monkeypatch.setattr(pipeline, "run_scrape", fake_run_scrape)
     monkeypatch.setattr(cli, "_stop_on_sigterm", lambda: None)  # not in the test process
     assert cli.main(["run", "--cities", "berlin"]) == code
+
+
+class ThreePagesSource(FakeSource):
+    def discover(self, fetch):  # noqa: ARG002
+        for name in ("ok", "gone", "ok-2"):
+            yield SearchTask(url=f"https://example.test/search/{name}", city="berlin")
+
+    def parse_listings(self, html: str, task: SearchTask) -> list[dict]:
+        records = super().parse_listings(html, task)
+        for r in records:
+            r["expose_id"] += task.url[-4:]
+        return records
+
+
+def test_a_missing_page_is_skipped_not_fatal(
+    wired_db: sessionmaker[Session], settings: Settings, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(url="https://example.test/robots.txt", text="User-agent: *\nAllow: /")
+    httpx_mock.add_response(url="https://example.test/search/ok", text="<html>ok</html>")
+    httpx_mock.add_response(url="https://example.test/search/gone", status_code=404)
+    httpx_mock.add_response(url="https://example.test/search/ok-2", text="<html>ok</html>")
+
+    stats = pipeline.run_scrape(cities=["berlin"], source=ThreePagesSource(), settings=settings)
+
+    run = wired_db().query(ScrapeRun).one()
+    assert run.status == stats.status == "partial"  # "failed" would stop the retrain
+    assert run.pages_fetched == 2
+    assert run.listings_new == 6
+    assert "HTTP 404" in run.error and "/search/gone" in run.error
+
+
+def test_a_run_whose_pages_are_all_gone_failed_and_says_why(
+    wired_db: sessionmaker[Session], settings: Settings, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(url="https://example.test/robots.txt", text="User-agent: *\nAllow: /")
+    httpx_mock.add_response(status_code=404, is_reusable=True)
+
+    pipeline.run_scrape(cities=["berlin"], source=ThreePagesSource(), settings=settings)
+
+    run = wired_db().query(ScrapeRun).one()
+    assert run.status == "failed"
+    assert "no search pages fetched" in run.error and "HTTP 404" in run.error
+
+
+def test_no_page_is_fetched_when_robots_cannot_be_read(
+    wired_db: sessionmaker[Session],
+    settings: Settings,
+    httpx_mock: HTTPXMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("realestate.scraper.client.time.sleep", lambda *_: None)
+    httpx_mock.add_response(
+        url="https://example.test/robots.txt", status_code=503, is_reusable=True
+    )
+
+    stats = pipeline.run_scrape(cities=["berlin"], source=ThreePagesSource(), settings=settings)
+
+    run = wired_db().query(ScrapeRun).one()
+    assert run.status == "failed"
+    assert "robots.txt" in run.error
+    assert len(stats.errors) == 1  # stopped, not once per page
+    assert {r.url.path for r in httpx_mock.get_requests()} == {"/robots.txt"}
+
+
+def test_a_long_retry_after_ends_the_run_and_keeps_its_listings(
+    wired_db: sessionmaker[Session], settings: Settings, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(url="https://example.test/robots.txt", text="User-agent: *\nAllow: /")
+    httpx_mock.add_response(url="https://example.test/search/ok", text="<html>ok</html>")
+    httpx_mock.add_response(
+        url="https://example.test/search/gone", status_code=429, headers={"retry-after": "7200"}
+    )
+
+    pipeline.run_scrape(cities=["berlin"], source=ThreePagesSource(), settings=settings)
+
+    run = wired_db().query(ScrapeRun).one()
+    assert run.status == "partial"
+    assert run.listings_new == 3
+    assert "asked for a pause" in run.error
+    assert run.diagnostics["first_block"]["status"] == 429

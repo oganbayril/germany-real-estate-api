@@ -1,7 +1,8 @@
 """Rate-limited, robots-aware HTTP client for scraping.
 
 Deliberately simple and non-evasive: one request at a time, a jittered delay
-between requests, an honest descriptive User-Agent, and robots.txt enforcement.
+between requests (retries included), ``Retry-After`` honoured, an honest
+descriptive User-Agent, and robots.txt enforcement.
 No proxy rotation, no header spoofing, no browser emulation.
 """
 
@@ -11,6 +12,8 @@ import logging
 import random
 import time
 import urllib.robotparser
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from types import TracebackType
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -19,7 +22,12 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+_RETRY_STATUS = frozenset({500, 502, 503, 504})
+# 403 is how Immowelt's bot check answers, 429 the standard "slow down"
+_BLOCKED_STATUS = frozenset({403, 429})
+
+# The longest pause a server can ask for (Retry-After) that a run waits out.
+MAX_RETRY_AFTER_S = 900.0
 
 # Substrings that, in an HTML body, indicate a bot-check / challenge page rather
 # than real content.
@@ -43,8 +51,16 @@ class RobotsDisallowed(ScrapeError):
     """The target URL is disallowed by the site's robots.txt."""
 
 
+class RobotsUnavailable(ScrapeError):
+    """robots.txt couldn't be read, so what may be fetched isn't known."""
+
+
 class BlockedError(ScrapeError):
     """The server responded with something that looks like bot-blocking."""
+
+
+class RateLimited(BlockedError):
+    """The server asked for a longer pause than a run can wait out."""
 
 
 # Response headers worth keeping when a request is blocked -- they say which
@@ -79,6 +95,20 @@ def _block_details(response: httpx.Response) -> dict[str, Any]:
         "set_cookie_names": set_cookies,
         "body_start": " ".join(response.text[:300].split()),
     }
+
+
+def _retry_after_s(response: httpx.Response) -> float:
+    """Seconds the server asks to wait: a number or an HTTP date; 0 if neither."""
+    value = response.headers.get("retry-after", "").strip()
+    if value.isdecimal():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except ValueError:
+        return 0.0
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
 def _site_root(url: str) -> str:
@@ -124,7 +154,9 @@ class ScrapeClient:
             transport=transport,
         )
         self._robots: dict[str, urllib.robotparser.RobotFileParser] = {}
+        self._robots_failed: dict[str, str] = {}
         self._last_request_at = 0.0
+        self._resume_at = 0.0  # no request before this: the latest Retry-After
         # One entry per HTTP request (robots.txt and retries included), so a run
         # that gets blocked records exactly how far in, and on what, it happened.
         self.request_log: list[dict[str, Any]] = []
@@ -148,20 +180,56 @@ class ScrapeClient:
     # -- robots -------------------------------------------------------------
     def _robots_parser(self, url: str) -> urllib.robotparser.RobotFileParser:
         root = _site_root(url)
+        if root in self._robots_failed:  # asked often enough for one run
+            raise RobotsUnavailable(self._robots_failed[root])
         parser = self._robots.get(root)
         if parser is None:
             parser = urllib.robotparser.RobotFileParser()
-            robots_url = urljoin(root, "/robots.txt")
             try:
-                resp = self._client.get(robots_url)
-                self._record(robots_url, kind="robots", response=resp)
-                lines = resp.text.splitlines() if resp.status_code == 200 else []
-            except httpx.HTTPError as exc:
-                self._record(robots_url, kind="robots", error=exc)
-                lines = []
-            parser.parse(lines)
+                parser.parse(self._fetch_robots(urljoin(root, "/robots.txt")))
+            except RobotsUnavailable as exc:
+                self._robots_failed[root] = str(exc)
+                raise
             self._robots[root] = parser
         return parser
+
+    def _fetch_robots(self, robots_url: str) -> list[str]:
+        """The lines of robots.txt; none if the site has no such file.
+
+        As in RFC 9309: a 4xx means there are no rules, but a server error or no
+        answer means the rules are unknown and nothing may be fetched. Those are
+        retried at the pages' pace, then raise ``RobotsUnavailable``.
+        """
+        backoff = self._backoff_base_s
+        problem = ""
+        for attempt in range(1, self._max_retries + 1):
+            if attempt == 1:
+                self._wait(0)
+            else:
+                self._pause(backoff)
+                backoff = min(backoff * 2, self._blocked_backoff_s)
+            try:
+                resp = self._client.get(robots_url)
+            except httpx.RequestError as exc:
+                self._record(robots_url, kind="robots", attempt=attempt, error=exc)
+                problem = f"{type(exc).__name__}: {exc}"
+            else:
+                self._record(robots_url, kind="robots", attempt=attempt, response=resp)
+                self._note_retry_after(resp)
+                if resp.status_code == 200:
+                    # only an HTML body: a real robots.txt may well name a captcha path
+                    is_html = "html" in resp.headers.get("content-type", "")
+                    if not (is_html and _block_marker(resp)):
+                        return resp.text.splitlines()
+                    problem = "a bot check instead of the file"
+                elif resp.status_code != 429 and resp.status_code < 500:
+                    return []
+                else:
+                    problem = f"HTTP {resp.status_code}"
+            log.warning("could not read %s (try %d): %s", robots_url, attempt, problem)
+        raise RobotsUnavailable(
+            f"could not read {robots_url} after {self._max_retries} attempts ({problem})"
+        )
 
     def allowed(self, url: str) -> bool:
         if not self._respect_robots:
@@ -172,9 +240,28 @@ class ScrapeClient:
     def _throttle(self) -> None:
         target = random.uniform(*self._delay)
         elapsed = time.monotonic() - self._last_request_at
-        if self._last_request_at and elapsed < target:  # the first request goes straight out
-            time.sleep(target - elapsed)
+        # the first request goes straight out
+        self._wait(target - elapsed if self._last_request_at else 0)
         self._last_request_at = time.monotonic()
+
+    def _pause(self, at_least: float) -> None:
+        """Before a retry: ``at_least`` this long, and never sooner than the
+        normal pacing -- a struggling server shouldn't get requests faster."""
+        self._wait(max(at_least, random.uniform(*self._delay)))
+        self._last_request_at = time.monotonic()
+
+    def _wait(self, seconds: float) -> None:
+        """Sleep, longer if the server asked for it."""
+        asked = self._resume_at - time.monotonic()
+        if asked > MAX_RETRY_AFTER_S:
+            raise RateLimited(f"the server asked for a pause of {asked / 60:.0f} more minutes")
+        seconds = max(seconds, asked)
+        if seconds > 0:
+            time.sleep(seconds)
+
+    def _note_retry_after(self, response: httpx.Response) -> None:
+        if not response.is_success and (asked := _retry_after_s(response)):
+            self._resume_at = max(self._resume_at, time.monotonic() + asked)
 
     # -- diagnostics ---------------------------------------------------------
     def _record(
@@ -235,9 +322,13 @@ class ScrapeClient:
                 last_error = exc
                 self._record(url, attempt=attempt, error=exc)
                 log.warning("transport error on %s (attempt %d): %s", url, attempt, exc)
+            except httpx.RequestError as exc:  # a redirect loop, an undecodable body
+                self._record(url, attempt=attempt, error=exc)
+                raise ScrapeError(f"{type(exc).__name__} for {url}: {exc}") from exc
             else:
+                self._note_retry_after(resp)
                 marker = _block_marker(resp)
-                is_blocked = resp.status_code == 403 or marker is not None
+                is_blocked = resp.status_code in _BLOCKED_STATUS or marker is not None
                 self._record(url, attempt=attempt, response=resp, blocked=is_blocked, marker=marker)
                 if is_blocked:
                     # Immowelt rate-limits with a 403 challenge; a longer pause
@@ -245,16 +336,17 @@ class ScrapeClient:
                     blocked = True
                     last_error = BlockedError(f"{url} (status {resp.status_code})")
                     backoff = max(backoff, self._blocked_backoff_s)
-                    log.warning("blocked on %s (try %d); pausing %.0fs", url, attempt, backoff)
+                    log.warning("blocked on %s (try %d)", url, attempt)
                 elif resp.status_code in _RETRY_STATUS:
                     last_error = ScrapeError(f"HTTP {resp.status_code} for {url}")
                     log.warning("retryable %d on %s (try %d)", resp.status_code, url, attempt)
+                elif not resp.is_success:  # e.g. 404: asking again won't help
+                    raise ScrapeError(f"HTTP {resp.status_code} for {url}")
                 else:
-                    resp.raise_for_status()
                     return resp
 
             if attempt < self._max_retries:
-                time.sleep(backoff)
+                self._pause(backoff)
                 backoff = min(backoff * 2, self._blocked_backoff_s)
 
         if blocked:

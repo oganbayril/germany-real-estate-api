@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from realestate.scraper.base import SearchTask
-from realestate.scraper.immowelt import ImmoweltSource
+from realestate.scraper.immowelt import ImmoweltSource, _num
 
 FIXTURES = Path(__file__).parent / "fixtures" / "immowelt"
 
@@ -346,3 +346,70 @@ def test_page_of_project_units_is_not_a_layout_change(source: ImmoweltSource) ->
         "</div></div>"
     )
     assert source.parse_listings(card * 5, SearchTask(url="u", city="hannover")) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("170000 €", 170_000.0),
+        ("170.000 €", 170_000.0),
+        ("1.995.000\xa0€", 1_995_000.0),
+        ("271.316,85 €", 271_316.85),
+        ("271316.85 €", 271_316.85),  # was read as 27,131,685
+        ("271316.5 €", 271_316.5),
+        ("77,6", 77.6),
+        ("77.6", 77.6),
+        ("1.234,5", 1234.5),
+        ("auf Anfrage", None),
+        (None, None),
+    ],
+)
+def test_num_tells_decimal_points_from_thousands_dots(
+    text: str | None, expected: float | None
+) -> None:
+    assert _num(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("keyfacts", "rooms"), [("3,5 Zimmer · 77,6 m²", 3.5), ("3.5 Zimmer · 77.6 m²", 3.5)]
+)
+def test_a_price_with_cents_is_not_a_hundred_times_too_large(
+    source: ImmoweltSource, keyfacts: str, rooms: float
+) -> None:
+    # Aug 2026: a 77.6 m² flat in Leipzig was stored at 27,131,685 €. By December
+    # production had 11 like it, 10x or 100x too large.
+    card = (
+        '<div data-testid="serp-core-classified-card-testid">'
+        '<a href="/expose/15a88be2-8f1b-4e42-b7fd-d1bcf7af04ea">x</a>'
+        '<div data-testid="cardmfe-price-testid" aria-label="271316.85 €">271.316,85 €</div>'
+        f'<div data-testid="cardmfe-keyfacts-testid">{keyfacts}</div></div>'
+    )
+    [record] = source.parse_listings(card, SearchTask(url="u", city="leipzig"))
+    assert record["price_eur"] == 271_316.85
+    assert record["living_area_sqm"] == 77.6
+    assert record["rooms"] == rooms
+
+
+@pytest.mark.parametrize(
+    ("address", "city", "district", "postal"),
+    [
+        ("Sülldorf, Hamburg (2258)", "hamburg", None, None),
+        ("Schlegelstraße, Südvorstadt, Leipzig (04275 )", "leipzig", None, "04275"),
+        ("Prenzlauer Berg, Pankow (10405 )", "berlin", "Pankow", "10405"),
+        ("Kalbach-Riedberg, Frankfurt am Main (60438)", "frankfurt", None, "60438"),
+        ("Moabit, Mitte (10553)", "berlin", "Mitte", "10553"),
+    ],
+)
+def test_neither_the_city_nor_a_mistyped_postcode_is_a_district(
+    source: ImmoweltSource, address: str, city: str, district: str | None, postal: str | None
+) -> None:
+    card = (
+        '<div data-testid="serp-core-classified-card-testid">'
+        '<a href="/expose/15a88be2-8f1b-4e42-b7fd-d1bcf7af04ea">x</a>'
+        '<div data-testid="cardmfe-price-testid" aria-label="300000 €">300.000 €</div>'
+        '<div data-testid="cardmfe-keyfacts-testid">3 Zimmer · 70 m²</div>'
+        f'<div data-testid="cardmfe-description-box-address">{address}</div></div>'
+    )
+    [record] = source.parse_listings(card, SearchTask(url="u", city=city))
+    assert record.get("district") == district
+    assert record.get("postal_code") == postal

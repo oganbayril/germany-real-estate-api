@@ -12,7 +12,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from realestate.cities import fold
+from realestate.cities import city_name, fold
 
 TARGET = "price_log"
 
@@ -131,7 +131,8 @@ def _resolve_quarter(df: pd.DataFrame) -> pd.Series:
 
 
 def is_city_name(name: object, city: str) -> bool:
-    """Whether ``name`` is just the city itself ("Köln" for city ``koeln``).
+    """Whether ``name`` is just the city itself ("Köln" for city ``koeln``,
+    "Frankfurt am Main" for ``frankfurt``).
 
     Some immowelt addresses are "Quarter, City (plz)" with no district segment,
     so the parsed "district" comes out as the city name -- which says nothing
@@ -139,7 +140,24 @@ def is_city_name(name: object, city: str) -> bool:
     """
     if not isinstance(name, str):
         return False
-    return fold(name) == fold(city)
+    return fold(name) in (fold(city), fold(city_name(city)))
+
+
+# "(10553)" closing an address; sellers also type "(2258)" or "(04275 )"
+_POSTCODE_RE = re.compile(r"\s*\((\s*\d[\d\s]*)\)\s*$")
+
+
+def split_postcode(address: str) -> tuple[str, str | None]:
+    """An address without its closing "(plz)", and the postal code.
+
+    A mistyped one is taken off too, so it doesn't end up in the place name,
+    but only five digits count as a postal code.
+    """
+    match = _POSTCODE_RE.search(address)
+    if match is None:
+        return address.strip(), None
+    digits = re.sub(r"\s", "", match.group(1))
+    return address[: match.start()].strip(), digits if len(digits) == 5 else None
 
 
 def quarter_from_address(value: object) -> str | None:
@@ -153,7 +171,7 @@ def quarter_from_address(value: object) -> str | None:
     """
     if not isinstance(value, str):
         return None
-    head = re.sub(r"\s*\(\d{5}\)\s*$", "", value).strip()
+    head, _ = split_postcode(value)
     parts = [p.strip() for p in head.split(",") if p.strip()]
     return parts[-2] if len(parts) >= 2 else None
 

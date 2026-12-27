@@ -389,7 +389,7 @@ def stats(request: Request) -> StatsResponse:
         price_eur = _price_summary(session)
         last = session.scalars(
             select(ScrapeRun)
-            .where(ScrapeRun.finished_at.is_not(None))
+            .where(ScrapeRun.finished_at.is_not(None), ScrapeRun.dry_run.is_(False))
             .order_by(ScrapeRun.id.desc())
         ).first()
         last_scrape = (

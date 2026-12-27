@@ -706,7 +706,7 @@ def _load_frame(from_sample: bool, *, allow_blocked_scrape: bool = False) -> pd.
     with session_scope() as session:
         last = session.scalars(
             select(ScrapeRun)
-            .where(ScrapeRun.finished_at.is_not(None))
+            .where(ScrapeRun.finished_at.is_not(None), ScrapeRun.dry_run.is_(False))
             .order_by(ScrapeRun.id.desc())
         ).first()
         # "interrupted" (stopped, or the unit's timeout) kept every listing it

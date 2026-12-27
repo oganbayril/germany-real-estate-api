@@ -112,6 +112,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
                 cities=["berlin"],
             )
         )
+        # a later dry run saved nothing, so it isn't "the last scrape"
+        seed.flush()
+        seed.add(ScrapeRun(status="blocked", finished_at=utcnow(), dry_run=True))
         seed.commit()
 
     class _Scope:

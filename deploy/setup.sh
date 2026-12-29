@@ -104,7 +104,7 @@ done.
   - edit $APP_DIR/.env: set RE_SMTP_PASSWORD, confirm RE_PUBLIC_DOMAIN
   - scrape + train run on their timers (Mon/Wed/Fri, Sat); to get data now instead
     of waiting:
-      sudo systemctl start realestate-scrape.service   # ~15-25 min
+      sudo systemctl start realestate-scrape.service   # ~3.5 h, gentle pacing
       sudo systemctl start realestate-train.service    # once >= RE_MIN_TRAIN_ROWS
   - check:  systemctl status realestate-api  &&  curl -s https://${RE_PUBLIC_DOMAIN}/health
 EOF

@@ -258,7 +258,8 @@
     in a flat's details and get an instant price estimate — no coding required.
   </p>
 
-  <div class="card">
+  <!-- a form, so that Enter in any field sends it; checkForm() does the checking -->
+  <form class="card" id="form" novalidate>
     <label for="city">City</label>
     <!-- fallback list; replaced from /locations, which offers each city once the
          live model has learned from enough of its listings -->
@@ -324,15 +325,12 @@
       </div>
     </div>
 
-    <label for="district">District <span class="hint">(optional)</span></label>
-    <select id="district"><option value="">— any —</option></select>
-
     <label for="quarter">Quarter <span class="hint">(optional)</span></label>
     <select id="quarter"><option value="">— any —</option></select>
 
-    <button id="go">Estimate price</button>
+    <button id="go" type="submit">Estimate price</button>
     <div id="error"></div>
-  </div>
+  </form>
 
   <div class="card" id="result">
     <div class="price" id="price">—</div>
@@ -395,7 +393,7 @@ themeButtons.forEach((btn) => {
   });
 });
 
-// Real district/quarter values per city, from the scraped data itself -- keeps
+// Real quarters per city, from the scraped data itself -- keeps
 // these as picklists instead of free text nobody can be trusted to fill in sensibly.
 let locationsByCity = {};
 
@@ -412,9 +410,7 @@ function fillSelect(select, options) {
 }
 
 function refreshLocationOptions() {
-  const loc = locationsByCity[$('city').value];
-  fillSelect($('district'), loc?.districts ?? []);
-  fillSelect($('quarter'), loc?.quarters ?? []);
+  fillSelect($('quarter'), locationsByCity[$('city').value]?.quarters ?? []);
 }
 
 function fillCities(data) {
@@ -454,7 +450,6 @@ const FIELDS = {
   rooms: { input: 'rooms', label: 'Rooms', unit: '', missing: 'Please enter the number of rooms.' },
   floor: { input: 'floor', label: 'Floor', unit: '' },
   energy_efficiency_class: { input: 'energy', label: 'Energy class', unit: '' },
-  district: { input: 'district', label: 'District', unit: '' },
   quarter: { input: 'quarter', label: 'Quarter', unit: '' },
   condition: { input: 'condition', label: 'Condition', unit: '' },
   is_rented: { input: 'rented', label: 'Rented out', unit: '' },
@@ -531,7 +526,7 @@ for (const id of ['area', 'rooms', 'floor']) {
 $('city').addEventListener('change', () => clearFieldError('city'));
 
 // Place fields the live model never saw are left out of the estimate.
-const IGNORED_NAMES = { district: 'district', quarter: 'quarter', postal_code: 'postal code' };
+const IGNORED_NAMES = { quarter: 'quarter' };
 
 function resultNote(data) {
   let note = 'Model ' + data.model_version;
@@ -549,7 +544,8 @@ function resultNote(data) {
   return note;
 }
 
-$('go').addEventListener('click', async () => {
+$('form').addEventListener('submit', async (event) => {
+  event.preventDefault();
   $('error').classList.remove('show');
   clearFieldError('city');
   if (!checkForm()) {
@@ -563,7 +559,6 @@ $('go').addEventListener('click', async () => {
     rooms: $('rooms').value ? Number($('rooms').value) : undefined,
     floor: $('floor').value ? Number($('floor').value) : undefined,
     energy_efficiency_class: $('energy').value || undefined,
-    district: $('district').value || undefined,
     quarter: $('quarter').value || undefined,
     condition: $('condition').value || undefined,
     is_rented: $('rented').value ? $('rented').value === 'true' : undefined,

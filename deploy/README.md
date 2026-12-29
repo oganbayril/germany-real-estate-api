@@ -87,7 +87,7 @@ curl -s https://<domain>/health
 `setup.sh`. To get the first dataset + model without waiting for Monday:
 
 ```bash
-systemctl start realestate-scrape.service   # ~15-25 min, gentle pacing
+systemctl start realestate-scrape.service   # ~3.5 h, gentle pacing
 systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_ROWS
 ```
 

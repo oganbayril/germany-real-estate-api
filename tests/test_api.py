@@ -137,6 +137,9 @@ def test_root_serves_demo_page(client: TestClient) -> None:
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
     assert "Estimate price" in resp.text
+    # a real form with a submit button, so that Enter sends it
+    assert '<form class="card" id="form"' in resp.text
+    assert '<button id="go" type="submit">' in resp.text
     assert "/predict" in resp.text
 
 
@@ -456,6 +459,37 @@ def test_unknown_place_is_reported_and_not_graded_as_known(client: TestClient) -
     assert body["price_range"] == city_only["price_range"]
 
 
+@pytest.mark.parametrize(
+    ("field", "elsewhere"),
+    [("quarter", "Winterhude"), ("district", "Altona"), ("postal_code", "20095")],
+)
+def test_a_place_in_another_city_is_not_used(
+    client: TestClient, field: str, elsewhere: str
+) -> None:
+    # the model knows the name, but from Hamburg
+    base = {"city": "berlin", "living_area_sqm": 70}
+    city_only = client.post("/predict", json=base).json()
+    body = client.post("/predict", json={**base, field: elsewhere}).json()
+    assert body == {**city_only, "ignored": [field]}
+    in_hamburg = client.post("/predict", json={**base, "city": "hamburg", field: elsewhere})
+    assert in_hamburg.json()["ignored"] == []
+
+
+def test_models_without_places_per_city_still_know_their_names(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # artifacts trained before late December 2026
+    monkeypatch.delitem(api_main.app.state.predictor.metadata, "places")
+    base = {"city": "berlin", "living_area_sqm": 70}
+
+    def ignored(quarter: str) -> list[str]:
+        return client.post("/predict", json={**base, "quarter": quarter}).json()["ignored"]
+
+    assert ignored("Moabit") == []
+    assert ignored("Atlantis") == ["quarter"]
+    assert "Prenzlauer Berg" in client.get("/locations").json()["berlin"]["quarters"]
+
+
 def test_an_unloadable_model_keeps_the_site_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -581,6 +615,21 @@ def test_locations_only_offer_places_the_model_learned(client: TestClient) -> No
     assert "Spandau" not in berlin["districts"]
     assert "Haselhorst" not in berlin["quarters"]
     assert "Prenzlauer Berg" in berlin["quarters"]
+
+
+def test_locations_do_not_offer_a_quarter_of_another_city(client: TestClient) -> None:
+    with api_main.session_scope() as session:
+        session.add(
+            Listing(
+                expose_id="wrong-city",
+                city="berlin",
+                price_eur=400_000,
+                living_area_sqm=70,
+                address="Winterhude, Berlin (10785)",
+            )
+        )
+        session.commit()
+    assert "Winterhude" not in client.get("/locations").json()["berlin"]["quarters"]
 
 
 def test_predict_503_without_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

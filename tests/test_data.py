@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from realestate.cities import CITIES, is_outside
 from realestate.data.clean import DEFAULT_BOUNDS, LISTING_COLUMNS, clean
 from realestate.data.features import (
     CARD_FACT_FEATURES,
@@ -66,6 +67,40 @@ def test_clean_keeps_rows_with_missing_optional_fields() -> None:
     cleaned = clean(df)
     assert len(cleaned) == 1
     assert pd.isna(cleaned.loc[0, "floor"])
+
+
+def test_clean_drops_other_towns_but_not_mistyped_postcodes() -> None:
+    def leipzig(expose_id: str, address: str, district: str | None, code: str | None) -> dict:
+        return _raw(
+            expose_id=expose_id,
+            city="leipzig",
+            address=address,
+            district=district,
+            postal_code=code,
+        )
+
+    df = pd.DataFrame(
+        [
+            leipzig("city", "Gohlis-Mitte, Leipzig (04155)", None, "04155"),
+            leipzig("city-district", "Gohlis-Mitte, Nord (04157)", "Nord", "04157"),
+            leipzig("town", "Markkleeberg, Markkleeberg (04416)", "Markkleeberg", "04416"),
+            # the address says Leipzig, so the postal code is the mistake
+            leipzig("typo", "Connewitz, Leipzig (04727)", None, "04727"),
+            leipzig("no-code", "Zentrum, Mitte", "Mitte", None),
+        ]
+    )
+    assert list(clean(df)["expose_id"]) == ["city", "city-district", "typo", "no-code"]
+
+
+def test_every_city_has_well_formed_postcodes() -> None:
+    for city in CITIES.values():
+        assert city.postcodes
+        for low, high in city.postcodes:
+            assert len(low) == len(high) == 5 and low <= high
+            assert not is_outside(city.slug, "Somewhere", low)
+            assert not is_outside(city.slug, "Somewhere", high)
+        assert is_outside(city.slug, "Somewhere", "99999")
+    assert not is_outside("atlantis", "Somewhere", "99999")  # a city we know nothing about
 
 
 def test_clean_dedupes_same_flat() -> None:

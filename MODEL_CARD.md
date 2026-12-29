@@ -31,6 +31,12 @@ bot wall). Fields therefore come from the results cards only.
   Frankfurt, Stuttgart, Düsseldorf, Dresden, Hannover (since late October).
   A city appears on the demo only once the model has `RE_MIN_CITY_ROWS`
   (default 150) of its listings; since 19 December 2026 all ten do.
+- **City limits:** only flats in the cities themselves. Until late December 2026
+  the scraper also followed search links for the counties around Leipzig and
+  München, so 108 and 61 listings from towns such as Markkleeberg, Wurzen or
+  Grünwald counted as those cities. The links are now skipped and cleaning drops
+  the listings already stored (a postal code outside the city's and an address
+  naming another place).
 - **Target:** the listed **asking** price, not a transaction price.
 - **Size:** grows with every scrape. The model retrains weekly on everything
   collected so far; the live row count is on
@@ -127,7 +133,9 @@ nothing below the city (`holdout_city_only`, what the demo sends unless a
 place is picked); and each again without floor and energy class
 (`_no_details`). `/predict` quotes the grade matching the request. The
 district-only grade is measured on a different and much smaller set (about 700
-listings), so it isn't comparable with the rows above.
+listings), so it isn't comparable with the rows above. Immowelt's cards named
+the district until its October 2026 layout change (63 % of September's listings,
+2-4 % a month since), so the demo no longer asks for one; the API still takes it.
 
 Why it's graded separately: every scraped listing has a postal code and nearly
 all a quarter (only ~10 % name a district), so a model fit on them alone never sees a request without them. Up to
@@ -443,7 +451,7 @@ Re-run with `realestate-compare-models`.
   year, rented out, balcony, parking, commission-free); condition and
   rented out are used once a retrain shows they help, the rest isn't yet.
 - **Ranges are right on average, not per flat.** The 80 % range is one width
-  per kind of request, measured on the newest listings. It doesn't widen for an
+  per kind of request, measured on all listings. It doesn't widen for an
   unusual flat, and per city it can hold noticeably more or less than 8 in 10.
 - **Intended use:** a portfolio demonstration of an end-to-end ML system
   (scrape → store → train → serve → deploy). **Not** for valuation, lending, or

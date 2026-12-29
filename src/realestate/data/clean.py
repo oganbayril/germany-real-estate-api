@@ -1,9 +1,9 @@
 """Load listings from the database and clean them into a training-ready frame.
 
 Cleaning is deliberately conservative: drop rows we cannot model (no price or no
-area), clip obvious data-entry errors, and de-duplicate the same flat relisted
-under several expose ids. Everything here operates on a plain DataFrame so it can
-be unit-tested without a database.
+area) or that belong to another town, clip obvious data-entry errors, and
+de-duplicate the same flat relisted under several expose ids. Everything here
+operates on a plain DataFrame so it can be unit-tested without a database.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from realestate.cities import is_outside
 from realestate.db.models import Listing
 
 # Columns pulled from the DB into the raw frame.
@@ -74,17 +75,23 @@ def clean(df: pd.DataFrame, *, bounds: CleanBounds = DEFAULT_BOUNDS) -> pd.DataF
     out = out.dropna(subset=["price_eur", "living_area_sqm"])
     out = out[(out["price_eur"] > 0) & (out["living_area_sqm"] > 0)]
 
-    # 2. derived sanity column
+    # 2. another town: until late December 2026 the scraper also followed search
+    # links for the counties around Leipzig and München
+    if {"city", "district", "postal_code"} <= set(out.columns):
+        places = zip(out["city"], out["district"], out["postal_code"], strict=True)
+        out = out[[not is_outside(*place) for place in places]]
+
+    # 3. derived sanity column
     out["price_per_sqm"] = out["price_eur"] / out["living_area_sqm"]
 
-    # 3. range filters (a missing optional value is kept; only real outliers drop)
+    # 4. range filters (a missing optional value is kept; only real outliers drop)
     out = _within(out, "price_eur", bounds.price_eur)
     out = _within(out, "living_area_sqm", bounds.living_area_sqm)
     out = _within(out, "price_per_sqm", bounds.price_per_sqm)
     out = _within(out, "rooms", bounds.rooms, keep_na=True)
     out = _within(out, "floor", bounds.floor, keep_na=True)
 
-    # 4. same flat listed more than once at the same price -> keep the first
+    # 5. same flat listed more than once at the same price -> keep the first
     # listing (a relisting at a *new* price stays: training keeps such twins on
     # one side of the hold-out instead, see train.listing_groups)
     out = out.drop_duplicates(subset=["address", "price_eur", "living_area_sqm"], keep="first")

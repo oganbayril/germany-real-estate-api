@@ -50,7 +50,10 @@ _CITY_SEG_RE = re.compile(r"/([a-z]+(?:-[a-z]+)*)-\d{4,5}/")
 # pages sit behind a DataDome captcha for every visitor, home connections
 # included (checked 2026-11-29): each one cost three blocked attempts, and
 # until a single blocked URL stopped being fatal, it ended the whole run.
-_SKIP_SEGMENTS = ("/neubau/",)
+# The other two are named like the city but cover the county around it (the
+# number is the official county key, not a postal code). Listings from
+# Markkleeberg, Grünwald and the like came in through them.
+_SKIP_SEGMENTS = ("/neubau/", "/leipzig-14729/", "/munchen-09184/")
 
 
 def _fetchable(url: str) -> bool:

@@ -259,8 +259,7 @@
       That's when the flat's quarter or postal code is known. Given only the
       city, the model can't tell a pricey neighbourhood from a cheap one, so half
       of estimates land within <strong id="cityOnlyPct">—</strong> instead.
-      Picking a quarter on the demo page helps most; a district alone is a much
-      rougher clue<span id="districtOnly"></span>.
+      Picking a quarter on the demo page helps most.
     </p>
     <p>
       Both figures are for listings as advertised, and most of those state an
@@ -453,13 +452,6 @@ function render(m) {
   if (located != null && bare != null) {
     $('noDetails').textContent = ': without floor and energy class it is ±' + Math.round(located) +
       '% with a quarter, and ±' + Math.round(bare) + '% from city, size and rooms alone';
-  }
-  const districtOnly = m.metrics?.holdout_district_only?.median_ape_pct;
-  // Graded on the few listings that state a district, a different (and much
-  // smaller) set than the rest, so its figure can come out above the city-only
-  // one; only quote it when it reads the way the sentence says.
-  if (districtOnly != null && (cityOnly == null || districtOnly < cityOnly)) {
-    $('districtOnly').textContent = ' (±' + Math.round(districtOnly) + '%)';
   }
   if (holdout.mape_pct != null) $('meanPct').textContent = Math.round(holdout.mape_pct) + '%';
   // signed, with a real minus sign

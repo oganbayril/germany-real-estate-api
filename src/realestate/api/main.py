@@ -188,7 +188,7 @@ def _grade_name(record: dict, metrics: dict) -> str:
     """The hold-out grade matching how much the request tells the model.
 
     ``record`` is what the model actually uses -- fields naming a place it has
-    never seen are already gone. The demo page has no postal-code field, so a
+    never seen are already gone. The demo page asks for a quarter only, so a
     quarter alone gets the quarter grade (postal code removed), not the as-
     scraped one. A district alone says little more than the city, so a model
     without that grade (older, or too few such listings) quotes the city-only
@@ -298,17 +298,17 @@ def _build_locations(predictor: PricePredictor | None) -> dict[str, CityLocation
     with session_scope() as session:
         rows = session.execute(select(Listing.city, Listing.district, Listing.address)).all()
 
-    # Only places the live model has listings from: anything else would reach
-    # it as missing, and the demo would quote an error for detail it ignored.
-    known = predictor.known_categories if predictor else {}
-    known_districts = known.get("district")
-    known_quarters = known.get("quarter")
+    # Only places the live model has listings from in that city: anything else
+    # would be ignored, and the demo would offer a detail that does nothing.
+    known = {c: predictor.known_places(c) for c in {row.city for row in rows}} if predictor else {}
 
     districts: dict[str, set[str]] = defaultdict(set)
     quarters: dict[str, set[str]] = defaultdict(set)
     rows_in_db: dict[str, int] = defaultdict(int)
     for city, district, address in rows:
         rows_in_db[city] += 1
+        known_districts = known.get(city, {}).get("district")
+        known_quarters = known.get(city, {}).get("quarter")
         # rows stored before the scraper dropped city-name "districts" still
         # carry them; never offer "Berlin" as a district of Berlin
         if (

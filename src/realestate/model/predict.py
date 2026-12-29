@@ -77,6 +77,18 @@ class PricePredictor:
             }
         return {}
 
+    def known_places(self, city: str | None) -> dict[str, frozenset[str]]:
+        """Per location column, the places in ``city`` the model has listings from.
+
+        Models trained before this was recorded only know the names, not which
+        city they are in, so for them it is the places of every city.
+        """
+        places = self.metadata.get("places")
+        if places is None:
+            return {c: v for c, v in self.known_categories.items() if c in _REQUEST_FIELD}
+        in_city = places.get(city, {})
+        return {col: frozenset(in_city.get(col, ())) for col in _REQUEST_FIELD}
+
     @property
     def cities(self) -> frozenset[str]:
         """Cities the model learned from."""
@@ -92,10 +104,10 @@ class PricePredictor:
 
     def unrecognised_fields(self, record: dict) -> list[str]:
         """Request fields this model can't use: a place it has never seen a
-        listing in, or a card fact it wasn't trained on."""
+        listing in (in that city), or a card fact it wasn't trained on."""
         columns = self.feature_columns
         fields = [f for c, f in _CARD_FACT_FIELD.items() if f in record and c not in columns]
-        known = self.known_categories
+        known = self.known_places(record.get("city"))
         if not known:
             return fields
         feats = build_feature_frame(pd.DataFrame([record]))

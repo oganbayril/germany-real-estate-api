@@ -113,6 +113,20 @@ def test_train_model_reports_reasonable_metrics(synthetic_listings: pd.DataFrame
     assert result.metadata["n_rows_total"] == len(synthetic_listings)
 
 
+def test_sample_postcodes_keep_their_leading_zero() -> None:
+    df = train_mod._load_frame(from_sample=True)
+    assert df["postal_code"].str.fullmatch(r"\d{5}").all()
+    assert df.loc[df["city"] == "leipzig", "postal_code"].str.startswith("04").all()
+
+
+def test_metadata_lists_places_per_city(located_listings: pd.DataFrame) -> None:
+    places = train_model(located_listings, seed=0).metadata["places"]
+    assert set(places) == set(CITY_RATES)
+    assert places["berlin"]["district"] == [f"berlin-d{d}" for d in range(4)]
+    assert places["berlin"]["quarter"] == ["Street 1"]
+    assert places["muenchen"]["postal_prefix"] == ["000", "100", "200", "300"]
+
+
 def test_train_model_rejects_tiny_frames() -> None:
     with pytest.raises(ValueError, match="need >="):
         train_model(pd.DataFrame({"price_eur": [1.0] * 10, "living_area_sqm": [1.0] * 10}))

@@ -171,6 +171,20 @@ def grading_folds(df: pd.DataFrame, groups: np.ndarray, *, n_splits: int) -> tup
     return list(GroupKFold(n_splits=n_splits).split(df, groups=groups)), "group"
 
 
+def places_by_city(x: pd.DataFrame) -> dict[str, dict[str, list[str]]]:
+    """Per city, the districts, quarters and postal prefixes it has listings in.
+
+    The model itself only knows the names, and some exist in several cities
+    ("Mitte"), so the API needs this to tell a quarter of the wrong city.
+    """
+    return {
+        str(city): {
+            col: sorted(map(str, rows[col].dropna().unique())) for col in LOCATION_DROPOUT[-1]
+        }
+        for city, rows in x.groupby("city", observed=True)
+    }
+
+
 def build_pipeline(model_type: str = DEFAULT_MODEL) -> Pipeline:
     return CANDIDATES[model_type].build()
 
@@ -239,9 +253,10 @@ def _requests(x: pd.DataFrame) -> dict[str, tuple[np.ndarray, pd.DataFrame]]:
     -> (which listings it is graded on, all of them as that request).
 
     ``holdout`` is the listings as scraped (postal code included). The demo
-    page has no postal-code field: it sends a quarter (``_quarter``, graded on
-    the listings that have one), a district without a quarter
-    (``_district_only``), or no location at all (``_city_only``). Each also
+    page asks for neither postal code nor district: it sends a quarter
+    (``_quarter``, graded on the listings that have one) or no location at all
+    (``_city_only``). An API request can also name just a district
+    (``_district_only``). Each also
     comes as ``_no_details``: the same request without floor and energy class.
 
     All of them leave out the card facts, which few requests will carry, so a
@@ -577,6 +592,7 @@ def train_model(
         # rows per city the model actually learned from; the API only offers a
         # city once it has enough of them
         "city_rows": {str(k): int(v) for k, v in feats["city"].value_counts().items()},
+        "places": places_by_city(feats),
         "versions": {
             "python": platform.python_version(),
             "xgboost": xgboost.__version__,
@@ -695,7 +711,8 @@ def _load_frame(from_sample: bool, *, allow_blocked_scrape: bool = False) -> pd.
         from pathlib import Path
 
         path = Path(__file__).resolve().parents[3] / "sample" / "listings_sample.csv"
-        return clean(pd.read_csv(path))
+        # as text: a number would lose the leading zero of "04159"
+        return clean(pd.read_csv(path, dtype={"postal_code": str}))
 
     from sqlalchemy import select
 

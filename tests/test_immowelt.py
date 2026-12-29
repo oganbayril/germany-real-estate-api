@@ -176,6 +176,33 @@ def test_discover_skips_new_build_search_urls(tmp_path: Path) -> None:
     assert [t.url for t in src.discover(lambda u: pytest.fail("no network"))] == [normal]
 
 
+def test_discover_skips_the_counties_around_a_city(tmp_path: Path) -> None:
+    # named like the city, but the number is the key of the county around it
+    base = "https://www.immowelt.de/suche/kaufen/wohnung"
+    county = [
+        ["leipzig", f"{base}/mit-garten/sachsen/leipzig-14729/ad06de364"],
+        ["muenchen", f"{base}/zimmer-2/bayern/munchen-09184/ad06de240"],
+    ]
+    city = [
+        ["leipzig", f"{base}/mit-garten/sachsen/leipzig-14713/ad08de1"],
+        ["muenchen", f"{base}/munchen-80331/laim-80686/nbh1"],
+    ]
+    cache = tmp_path / "c.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "built_at": "2999-01-01T00:00:00+00:00",
+                "cities": ["leipzig", "muenchen"],
+                "urls": county + city,
+            }
+        ),
+        "utf-8",
+    )
+    src = ImmoweltSource(cities=["leipzig", "muenchen"], cache_path=cache)
+    tasks = src.discover(lambda u: pytest.fail("no network"))
+    assert [[t.city, t.url] for t in tasks] == city
+
+
 def test_discover_rebuilds_fresh_cache_when_a_city_is_added(tmp_path: Path) -> None:
     cache = tmp_path / "c.json"
     pages = _sitemaps(["berlin", "dresden"], per=4)

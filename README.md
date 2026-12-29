@@ -124,8 +124,9 @@ search-result cards was the only viable path for this project.
 
 ## Feature pipeline
 
-`data/clean.py` loads listings and drops the unmodellable (no price / no area),
-clips outliers (price, area, €/m², rooms, floor), and de-dupes relistings.
+`data/clean.py` loads listings and drops the unmodellable (no price / no area)
+and those from towns outside the city, clips outliers (price, area, €/m², rooms,
+floor), and de-dupes relistings.
 
 `data/features.py` is a **pure transform** — no fitting, no DB — so training and
 the prediction API run identical feature code. It produces a fixed column
@@ -200,7 +201,7 @@ auto-generated interactive schema, for anyone who wants to see the raw API.
 | Route | Purpose |
 |-------|---------|
 | `GET /` | interactive demo page (fill a form, get a price) |
-| `POST /predict` | listing attributes → predicted price, €/m², an 80% price range, the typical % error for that kind of request, and any place it didn't know |
+| `POST /predict` | listing attributes → predicted price, €/m², an 80% price range, the typical % error for that kind of request, and any place it doesn't know in that city |
 | `GET /model-card` | plain-language model card page (filled in live from `/model`) |
 | `GET /model` | version, metrics, feature list, training row count, as JSON |
 | `GET /stats` | listing counts by city, price percentiles, last scrape — straight from the DB |

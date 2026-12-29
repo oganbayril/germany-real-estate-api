@@ -169,10 +169,10 @@ after each retrain (`scripts/update_docs.py`, run by a GitHub Action);
 shows the current numbers.
 
 <!-- live:summary -->
-As of the 26 December 2026 retrain: 7,213 listings across 10 cities, model type XGBoost.
+As of the 29 December 2026 retrain: 7,367 listings across 10 cities, model type XGBoost.
 Pricing each by a model that saw nothing from the day it was scraped, half of
-estimates are within ~16% of the asking price when the neighbourhood is known,
-~19% from the city alone, and 8 in 10 asking prices fall within −28% to +37%
+estimates are within ~15% of the asking price when the neighbourhood is known,
+~19% from the city alone, and 8 in 10 asking prices fall within −28% to +36%
 of the estimate, the range the demo shows.
 <!-- /live:summary -->
 

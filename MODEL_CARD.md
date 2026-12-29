@@ -77,15 +77,15 @@ median % error for the kind of request is what `/predict` returns as
 `typical_error_pct`, next to a `price_range` (below).
 
 <!-- live:grades -->
-The live model, retrained 26 December 2026 and graded on all 7,213 cleaned listings,
+The live model, retrained 29 December 2026 and graded on all 7,367 cleaned listings,
 each by a model that saw nothing from the day it was scraped:
 
 | request | median APE | 8 in 10 asking prices, relative to the estimate |
 |---|---|---|
-| quarter or postal code, floor and energy class | 16.0 % | −28% to +37% |
-| quarter, no floor or energy class | 18.5 % | −31% to +43% |
-| city only | 19.3 % | −31% to +45% |
-| city, size and rooms only | 22.0 % | −34% to +52% |
+| quarter or postal code, floor and energy class | 15.4 % | −28% to +36% |
+| quarter, no floor or energy class | 18.0 % | −31% to +42% |
+| city only | 19.2 % | −31% to +45% |
+| city, size and rooms only | 21.9 % | −34% to +52% |
 <!-- /live:grades -->
 
 (This table is refreshed after each retrain by `scripts/update_docs.py`;
@@ -117,8 +117,8 @@ from mid-November to 26 December, the figure on all listings stayed between
 second is watched for changes in the market.
 
 <!-- live:newest -->
-The 26 December 2026 retrain: 16.3 % on the 1,338 newest listings (16.0 % on all), which
-were listed 0.5 % below its estimates.
+The 29 December 2026 retrain: 16.4 % on the 1,371 newest listings (15.4 % on all), which
+were listed 0.1 % above its estimates.
 <!-- /live:newest -->
 
 **Older listings still help.** Trained on everything before four dates in
@@ -128,17 +128,17 @@ the last 8 weeks, 18.7 % with 6 and 19.1 % with 4. The oldest listing is from
 
 Hold-out is graded once per kind of request the API takes: as scraped; with
 the postal code removed (`holdout_quarter`); with only a district
-(`holdout_district_only`, on the ~10 % of listings that name one); with
+(`holdout_district_only`, on the ~8 % of listings that name one); with
 nothing below the city (`holdout_city_only`, what the demo sends unless a
 place is picked); and each again without floor and energy class
 (`_no_details`). `/predict` quotes the grade matching the request. The
-district-only grade is measured on a different and much smaller set (about 700
+district-only grade is measured on a different and much smaller set (about 560
 listings), so it isn't comparable with the rows above. Immowelt's cards named
 the district until its October 2026 layout change (63 % of September's listings,
 2-4 % a month since), so the demo no longer asks for one; the API still takes it.
 
 Why it's graded separately: every scraped listing has a postal code and nearly
-all a quarter (only ~10 % name a district), so a model fit on them alone never sees a request without them. Up to
+all a quarter (only ~8 % name a district), so a model fit on them alone never sees a request without them. Up to
 `2026-10-10T04-03-47Z` that is exactly what happened: given only a city, the
 model fell back to roughly one price everywhere (about 3,500-4,400 EUR/m2 for
 a 70 m2 flat in München and Leipzig alike) and a city-only hold-out median APE
@@ -269,7 +269,7 @@ out the newest listings and the 1,000 must be among the older 80 %, so expect a
 first real verdict some weeks after the new scraper is deployed.
 
 <!-- live:card-facts -->
-Latest verdict (26 December 2026): not used yet: 198 training listings mention one, 1000 needed.
+Latest verdict (29 December 2026): not used yet: 289 training listings mention one, 1000 needed.
 <!-- /live:card-facts -->
 
 An early look on 26 December 2026, with 494 cleaned listings that mention one
@@ -437,7 +437,7 @@ Re-run with `realestate-compare-models`.
 
 - **Asking ≠ sold.** It models what sellers list, which runs above achieved
   prices, especially in a soft market.
-- **Small, non-random sample.** <!-- live:sample -->7,213 listings across 10 cities (Berlin 26%, Hannover only 240)<!-- /live:sample -->,
+- **Small, non-random sample.** <!-- live:sample -->7,367 listings across 10 cities (Berlin 27%, Hannover only 253)<!-- /live:sample -->,
   skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.

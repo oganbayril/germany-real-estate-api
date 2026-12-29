@@ -95,6 +95,12 @@ LOCATION_DROPOUT: list[list[str]] = [
 # Fewest district-carrying hold-out rows worth publishing an error figure for.
 MIN_DISTRICT_ONLY_ROWS = 50
 
+# A quarter with at most this many listings is graded on its own: the model has
+# little to go on there. Over four reshuffles of the scrape days (December 2026)
+# the typical error was 2.6 points higher with 1-2 listings than with more, and
+# no higher from 3 on.
+FEW_LISTINGS = 2
+
 # Condition and rented-out are only read off cards since late December 2026, so
 # whether they help is decided by each retrain, not assumed: they need this
 # many training listings that mention one, must cut the error on those by this
@@ -183,6 +189,15 @@ def places_by_city(x: pd.DataFrame) -> dict[str, dict[str, list[str]]]:
         }
         for city, rows in x.groupby("city", observed=True)
     }
+
+
+def quarters_with_few(x: pd.DataFrame) -> dict[str, list[str]]:
+    """Per city, the quarters with only ``FEW_LISTINGS`` listings or fewer."""
+    out = {}
+    for city, rows in x.groupby("city", observed=True):
+        counts = rows["quarter"].astype("object").value_counts()
+        out[str(city)] = sorted(map(str, counts.index[counts <= FEW_LISTINGS]))
+    return out
 
 
 def build_pipeline(model_type: str = DEFAULT_MODEL) -> Pipeline:
@@ -287,18 +302,33 @@ def _holdout_grades(
     x: pd.DataFrame, y: np.ndarray, model_type: str, folds: Folds
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, Any]]]:
     """Grade every kind of request on the whole of ``x``, each row by the fold
-    model that didn't see it, and measure the price range each kind needs."""
+    model that didn't see it, and measure the price range each kind needs.
+
+    ``holdout_quarter_few`` is ``holdout_quarter`` on just the listings whose
+    quarter that fold model knew from ``FEW_LISTINGS`` others at most.
+    """
     requests = _requests(x)
     predicted = {name: np.empty(len(y)) for name in requests}
+    few = np.zeros(len(y), dtype=bool)
     for fit_idx, val_idx in folds:
         pipe = _fit(x.iloc[fit_idx], y[fit_idx], model_type)
         for name, (_, rows) in requests.items():
             predicted[name][val_idx] = pipe.predict(rows.iloc[val_idx])
-    grades = {n: _metrics(y[has], predicted[n][has]) for n, (has, _) in requests.items()}
+        thin, val = quarters_with_few(x.iloc[fit_idx]), x.iloc[val_idx]
+        few[val_idx] = [
+            quarter in thin.get(city, ())
+            for city, quarter in zip(val["city"], val["quarter"], strict=True)
+        ]
+    # grade name -> (its predictions, the listings it is graded on)
+    graded = {name: (predicted[name], has) for name, (has, _) in requests.items()}
+    if few.sum() >= MIN_DISTRICT_ONLY_ROWS:
+        for details in ("", "_no_details"):
+            graded[f"holdout_quarter_few{details}"] = (predicted[f"holdout_quarter{details}"], few)
+    grades = {name: _metrics(y[has], pred[has]) for name, (pred, has) in graded.items()}
     ranges = {
-        n: _price_ranges((y - predicted[n])[has])
-        for n, (has, _) in requests.items()
-        if not n.startswith("holdout_card_facts")
+        name: _price_ranges((y - pred)[has])
+        for name, (pred, has) in graded.items()
+        if not name.startswith("holdout_card_facts")
     }
     return grades, ranges
 
@@ -593,6 +623,8 @@ def train_model(
         # city once it has enough of them
         "city_rows": {str(k): int(v) for k, v in feats["city"].value_counts().items()},
         "places": places_by_city(feats),
+        # the ones to quote ``holdout_quarter_few`` for
+        "quarters_with_few": quarters_with_few(feats),
         "versions": {
             "python": platform.python_version(),
             "xgboost": xgboost.__version__,

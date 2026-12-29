@@ -379,7 +379,9 @@ function applyThemeChoice(choice) {
     delete document.documentElement.dataset.theme;
   }
   themeButtons.forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.themeChoice === choice);
+    const chosen = btn.dataset.themeChoice === choice;
+    btn.classList.toggle('active', chosen);
+    btn.setAttribute('aria-pressed', chosen); // for screen readers
   });
 }
 

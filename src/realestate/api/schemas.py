@@ -98,7 +98,8 @@ class PredictResponse(BaseModel):
         description=(
             "Model's hold-out median absolute percentage error, as a rough ± guide: "
             "graded on listings with as much detail as this request (quarter or postal "
-            "code, district only, or city only; with or without an energy class)."
+            "code, district only, or city only; with or without an energy class). A quarter "
+            "the model knows from only one or two listings has its own, higher figure."
         )
     )
     ignored: list[str] = Field(

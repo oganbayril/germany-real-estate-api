@@ -260,9 +260,11 @@
       city, the model can't tell a pricey neighbourhood from a cheap one, so half
       of estimates land within <strong id="cityOnlyPct">—</strong> instead.
       Picking a quarter on the demo page helps most.
+      <span id="few" hidden>Where the model has seen only one or two flats in the
+      quarter, it is <strong id="fewPct">—</strong>.</span>
     </p>
     <p>
-      Both figures are for listings as advertised, and most of those state an
+      These figures are for listings as advertised, and most of those state an
       energy class. It is one of the stronger clues to a flat's price, so
       leaving it out makes an estimate noticeably less precise<span id="noDetails"></span>.
     </p>
@@ -406,7 +408,11 @@ const themeButtons = document.querySelectorAll('[data-theme-choice]');
 function applyThemeChoice(choice) {
   if (choice === 'light' || choice === 'dark') document.documentElement.dataset.theme = choice;
   else delete document.documentElement.dataset.theme;
-  themeButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.themeChoice === choice));
+  themeButtons.forEach((btn) => {
+    const chosen = btn.dataset.themeChoice === choice;
+    btn.classList.toggle('active', chosen);
+    btn.setAttribute('aria-pressed', chosen); // for screen readers
+  });
 }
 let storedTheme = 'system';
 try { storedTheme = localStorage.getItem('theme') || 'system'; } catch (e) { /* stays "system" */ }
@@ -446,6 +452,11 @@ function render(m) {
   if (cityOnly != null) {
     $('cityOnlyPct').textContent = '±' + Math.round(cityOnly) + '%';
     $('cityOnly').hidden = false;
+  }
+  const few = m.metrics?.holdout_quarter_few?.median_ape_pct;
+  if (few != null) {
+    $('fewPct').textContent = '±' + Math.round(few) + '%';
+    $('few').hidden = false;
   }
   const located = m.metrics?.holdout_no_details?.median_ape_pct;
   const bare = m.metrics?.holdout_city_only_no_details?.median_ape_pct;

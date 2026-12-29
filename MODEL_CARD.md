@@ -129,7 +129,8 @@ the last 8 weeks, 18.7 % with 6 and 19.1 % with 4. The oldest listing is from
 Hold-out is graded once per kind of request the API takes: as scraped; with
 the postal code removed (`holdout_quarter`); with only a district
 (`holdout_district_only`, on the ~8 % of listings that name one); with
-nothing below the city (`holdout_city_only`, what the demo sends unless a
+a quarter the model knows from only one or two listings
+(`holdout_quarter_few`, below); with nothing below the city (`holdout_city_only`, what the demo sends unless a
 place is picked); and each again without floor and energy class
 (`_no_details`). `/predict` quotes the grade matching the request. The
 district-only grade is measured on a different and much smaller set (about 560
@@ -137,7 +138,26 @@ listings), so it isn't comparable with the rows above. Immowelt's cards named
 the district until its October 2026 layout change (63 % of September's listings,
 2-4 % a month since), so the demo no longer asks for one; the API still takes it.
 
-Why it's graded separately: every scraped listing has a postal code and nearly
+**Quarters with one or two listings (since 29 December 2026).** 117 of the 527
+quarters have no more than that, and `/predict` used to quote them the same
+error and range as all others. On 7,367 listings, mean of four ways of dealing
+the scrape days into folds, median APE:
+
+| listings the model had from that quarter | 1-2 | 3 or more |
+|---|---|---|
+| quarter, floor and energy class | 17.7 % | 15.1 % |
+| quarter, no floor or energy class | 20.4 % | 17.8 % |
+
+The gap is 2.6 points either way (95 % interval, resampling whole quarters:
+0.5 to 5.7, and 0.1 to 6.3 without the details) and gone from three listings on.
+The common 80 % range held only ~75 % of these asking prices, partly because
+estimates there run about 5 % high (other quarters: within 1 %). So these
+requests now get their own error and range, measured on the listings whose
+quarter had one or two others in training; the range sits lower, not just wider.
+The quarter is still worth giving: priced from the city alone, the same flats
+have a median error of 23.3 %.
+
+Why city-only is graded separately: every scraped listing has a postal code and nearly
 all a quarter (only ~8 % name a district), so a model fit on them alone never sees a request without them. Up to
 `2026-10-10T04-03-47Z` that is exactly what happened: given only a city, the
 model fell back to roughly one price everywhere (about 3,500-4,400 EUR/m2 for

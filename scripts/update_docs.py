@@ -37,9 +37,18 @@ MONTHS = [
 GRADES = (
     ("holdout", "quarter or postal code, floor and energy class"),
     ("holdout_quarter_no_details", "quarter, no floor or energy class"),
+    ("holdout_quarter_few", "quarter the model knows from 1-2 listings, floor and energy class"),
     ("holdout_city_only", "city only"),
     ("holdout_city_only_no_details", "city, size and rooms only"),
 )
+# left out of the table when the model has none: trained before this grade was
+# added, or with too few such listings
+OPTIONAL_GRADES = {"holdout_quarter_few"}
+
+
+def graded(model: dict[str, Any]) -> list[tuple[str, str]]:
+    have = model["metrics"]
+    return [(g, label) for g, label in GRADES if g in have or g not in OPTIONAL_GRADES]
 
 
 def fetch_model(url: str) -> dict[str, Any]:
@@ -51,7 +60,7 @@ def check(model: dict[str, Any]) -> None:
     """Raise ValueError unless every number the blocks quote is there and plausible."""
     if not (model.get("n_rows_total") or 0) >= 1000 or not model.get("city_rows"):
         raise ValueError("row counts missing or implausibly low")
-    for grade, _ in GRADES:
+    for grade, _ in graded(model):
         error = model["metrics"][grade]["median_ape_pct"]
         band = model["metrics"]["ranges"][grade]
         if not 3 <= error <= 50 or not band["log_low"] < 0 < band["log_high"]:
@@ -79,7 +88,7 @@ def render(model: dict[str, Any]) -> dict[str, str]:
     table = "\n".join(
         f"| {label} | {metrics[g]['median_ape_pct']:.1f} % | "
         f"{' to '.join(_band(metrics['ranges'][g]))} |"
-        for g, label in GRADES
+        for g, label in graded(model)
     )
     return {
         "summary": (

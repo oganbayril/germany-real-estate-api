@@ -127,6 +127,49 @@ def test_metadata_lists_places_per_city(located_listings: pd.DataFrame) -> None:
     assert places["muenchen"]["postal_prefix"] == ["000", "100", "200", "300"]
 
 
+def test_quarters_with_few_listings_are_counted_per_city() -> None:
+    df = pd.DataFrame(
+        {
+            "city": ["berlin"] * 6 + ["hannover"] * 4,
+            "quarter": ["Mitte"] * 3 + ["Moabit"] * 2 + [None] + ["Mitte"] + ["List"] * 3,
+            "living_area_sqm": 70.0,
+        }
+    )
+    few = train_mod.quarters_with_few(_features(df))
+    assert few == {"berlin": ["Moabit"], "hannover": ["Mitte"]}
+
+
+def test_quarters_with_few_listings_get_their_own_grade(synthetic_listings: pd.DataFrame) -> None:
+    # 40 quarters of 3 listings, scraped on 3 days: the model that grades one has
+    # only seen the other two. Their prices are noisier than the rest.
+    df = synthetic_listings.assign(quarter="Big", city="berlin", address=None)
+    df["first_seen_at"] = pd.to_datetime("2026-09-01", utc=True) + pd.to_timedelta(
+        np.arange(len(df)) % 5, unit="D"
+    )
+    small = np.arange(120)
+    df.loc[df.index[small], "quarter"] = [f"Small {i // 3}" for i in small]
+    df.loc[df.index[small], "price_eur"] *= np.random.default_rng(3).choice([0.6, 1.5], 120)
+    result = train_model(df, seed=0)
+    metrics, ranges = result.metrics, result.metrics["ranges"]
+
+    for details in ("", "_no_details"):
+        few, usual = f"holdout_quarter_few{details}", f"holdout_quarter{details}"
+        assert metrics[few]["n"] == ranges[few]["n"] == 120
+        assert metrics[usual]["n"] == len(df)
+        assert metrics[few]["median_ape_pct"] > metrics[usual]["median_ape_pct"] + 5
+        assert ranges[few]["log_high"] > ranges[usual]["log_high"]
+    # the live model learns from all three, so none of them is "few" any more
+    assert result.metadata["quarters_with_few"] == {"berlin": []}
+
+
+def test_no_few_listings_grade_from_a_handful(synthetic_listings: pd.DataFrame) -> None:
+    df = synthetic_listings.assign(quarter="Big", address=None)
+    df.loc[df.index[:40], "quarter"] = [f"Small {i}" for i in range(40)]
+    result = train_model(df, seed=0)
+    assert "holdout_quarter_few" not in result.metrics
+    assert sum(map(len, result.metadata["quarters_with_few"].values())) == 40
+
+
 def test_train_model_rejects_tiny_frames() -> None:
     with pytest.raises(ValueError, match="need >="):
         train_model(pd.DataFrame({"price_eur": [1.0] * 10, "living_area_sqm": [1.0] * 10}))

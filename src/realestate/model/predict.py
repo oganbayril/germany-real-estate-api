@@ -89,6 +89,13 @@ class PricePredictor:
         in_city = places.get(city, {})
         return {col: frozenset(in_city.get(col, ())) for col in _REQUEST_FIELD}
 
+    def has_few_listings(self, city: str, quarter: str | None) -> bool:
+        """Whether the model learned from only a listing or two in this quarter.
+
+        Always False for models trained before this was recorded.
+        """
+        return quarter in self.metadata.get("quarters_with_few", {}).get(city, ())
+
     @property
     def cities(self) -> frozenset[str]:
         """Cities the model learned from."""

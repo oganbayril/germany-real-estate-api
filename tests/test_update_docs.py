@@ -43,6 +43,15 @@ def test_blocks_quote_the_model() -> None:
     assert "0.5 % below its estimates" in blocks["newest"]
 
 
+def test_a_model_without_the_few_listings_grade_still_updates_the_docs() -> None:
+    label = dict(docs.GRADES)["holdout_quarter_few"]
+    assert label in docs.render(MODEL)["grades"]
+    older = copy.deepcopy(MODEL)
+    del older["metrics"]["holdout_quarter_few"], older["metrics"]["ranges"]["holdout_quarter_few"]
+    docs.check(older)
+    assert label not in docs.render(older)["grades"]
+
+
 @pytest.mark.parametrize("name", docs.FILES)
 def test_only_marked_text_changes_and_twice_is_the_same(name: str) -> None:
     text = (ROOT / name).read_text(encoding="utf-8")

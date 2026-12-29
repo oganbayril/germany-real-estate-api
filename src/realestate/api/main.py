@@ -253,7 +253,7 @@ def health(request: Request) -> HealthResponse:
     )
 
 
-def _grade_name(record: dict, metrics: dict) -> str:
+def _grade_name(record: dict, metrics: dict, *, few_listings: bool = False) -> str:
     """The hold-out grade matching how much the request tells the model.
 
     ``record`` is what the model actually uses -- fields naming a place it has
@@ -261,7 +261,9 @@ def _grade_name(record: dict, metrics: dict) -> str:
     quarter alone gets the quarter grade (postal code removed), not the as-
     scraped one. A district alone says little more than the city, so a model
     without that grade (older, or too few such listings) quotes the city-only
-    one. Without an energy class -- a much stronger clue than the floor -- the
+    one. ``few_listings`` says the model knows the quarter from a listing or two
+    only; that has its own, worse grade, and a postal code doesn't change it.
+    Without an energy class -- a much stronger clue than the floor -- the
     ``_no_details`` grade applies, where the model has it.
     """
     if record.get("postal_code"):
@@ -272,6 +274,8 @@ def _grade_name(record: dict, metrics: dict) -> str:
         names = ["holdout_district_only", "holdout_city_only", "holdout"]
     else:
         names = ["holdout_city_only", "holdout"]
+    if few_listings:
+        names.insert(0, "holdout_quarter_few")
     name = next((n for n in names if metrics.get(n)), "holdout")
     if record.get("energy_efficiency_class") in ENERGY_CLASSES:
         return name
@@ -322,7 +326,8 @@ def predict(request: Request, body: PredictRequest, predictor: PredictorDep) -> 
         del record[field]
 
     result = predictor.predict_one(record)
-    grade = _grade_name(record, predictor.metrics)
+    few_listings = predictor.has_few_listings(record["city"], record.get("quarter"))
+    grade = _grade_name(record, predictor.metrics, few_listings=few_listings)
     return PredictResponse(
         predicted_price_eur=result.price_eur,
         predicted_price_per_sqm_eur=result.price_per_sqm_eur,

@@ -366,6 +366,38 @@ def test_typical_error_reflects_how_much_the_request_says(
     assert quoted(floor=2) == quoted()  # the floor alone hardly helps
 
 
+def test_a_quarter_with_few_listings_quotes_its_own_error_and_range(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    predictor = api_main.app.state.predictor
+    # as if the model had seen one or two flats in Moabit
+    monkeypatch.setitem(predictor.metadata, "quarters_with_few", {"berlin": ["Moabit"]})
+    base = {"city": "berlin", "living_area_sqm": 70}
+
+    def ask(**details: object) -> dict:
+        return client.post("/predict", json={**base, **details}).json()
+
+    usual = ask(quarter="Moabit")  # no such grade in this model: the usual figure
+    assert usual["typical_error_pct"] == ask(quarter="Tiergarten")["typical_error_pct"]
+
+    band = {"level": 0.8, "n": 100, "log_low": -2.0, "log_high": 2.0}
+    for grade, error in (("holdout_quarter_few", 41.0), ("holdout_quarter_few_no_details", 43.0)):
+        monkeypatch.setitem(predictor.metrics, grade, {"median_ape_pct": error})
+        monkeypatch.setitem(predictor.metrics["ranges"], grade, band)
+
+    few = ask(quarter="Moabit")
+    assert few["typical_error_pct"] == 43.0
+    assert few["predicted_price_eur"] == usual["predicted_price_eur"]
+    assert few["price_range"]["high_eur"] > 2 * usual["price_range"]["high_eur"]
+    assert ask(quarter="Moabit", energy_efficiency_class="C")["typical_error_pct"] == 41.0
+    # a postal code doesn't add listings to the quarter
+    assert ask(quarter="Moabit", postal_code="10437")["typical_error_pct"] == 43.0
+    for other in ({}, {"quarter": "Tiergarten"}, {"postal_code": "10437"}):
+        assert ask(**other)["typical_error_pct"] < 40
+    # one of that name elsewhere is another quarter: here, not one the model knows
+    assert ask(city="hamburg", quarter="Moabit")["typical_error_pct"] < 40
+
+
 def test_typical_error_falls_back_for_models_without_the_newer_grades() -> None:
     # models trained before 2026-12-21, or with too few district listings
     metrics = {"holdout": {"median_ape_pct": 12.5}, "holdout_city_only": {"median_ape_pct": 18.9}}

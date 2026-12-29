@@ -21,7 +21,8 @@ from typing import Annotated
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -94,7 +95,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Germany Real-Estate Price API", version=__version__, lifespan=lifespan)
+# FastAPI's own docs pages load their scripts from outside hosts; see /docs below
+app = FastAPI(
+    title="Germany Real-Estate Price API",
+    version=__version__,
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
@@ -166,21 +174,71 @@ def og_image() -> FileResponse:
     )
 
 
-# Self-hosted Fraunces and Inter (SIL OFL 1.1, licence texts served alongside),
-# so the pages make no third-party requests. Only files actually in
-# static/fonts are served; anything else is a 404.
-_FONT_TYPES = {".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
-_FONTS = {p.name: p for p in (_STATIC / "fonts").iterdir() if p.suffix in _FONT_TYPES}
+# Self-hosted so the pages make no third-party requests, licence texts served
+# alongside: Fraunces and Inter (SIL OFL 1.1) for the pages, Swagger UI
+# (Apache 2.0) for /docs. Only files actually in these folders are served;
+# anything else is a 404.
+_ASSET_TYPES = {
+    ".woff2": "font/woff2",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+_ASSETS = {
+    (folder, p.name): p
+    for folder in ("fonts", "swagger-ui")
+    for p in (_STATIC / folder).iterdir()
+    if p.suffix in _ASSET_TYPES
+}
+
+
+def _asset(folder: str, name: str) -> FileResponse:
+    path = _ASSETS.get((folder, name))
+    if path is None:
+        raise HTTPException(status_code=404)
+    return FileResponse(path, media_type=_ASSET_TYPES[path.suffix], headers=_STATIC_ASSET_CACHE)
 
 
 @app.api_route(
     "/fonts/{name}", methods=["GET", "HEAD"], response_class=FileResponse, include_in_schema=False
 )
 def font(name: str) -> FileResponse:
-    path = _FONTS.get(name)
-    if path is None:
-        raise HTTPException(status_code=404)
-    return FileResponse(path, media_type=_FONT_TYPES[path.suffix], headers=_STATIC_ASSET_CACHE)
+    return _asset("fonts", name)
+
+
+@app.api_route(
+    "/swagger-ui/{name}",
+    methods=["GET", "HEAD"],
+    response_class=FileResponse,
+    include_in_schema=False,
+)
+def swagger_ui_file(name: str) -> FileResponse:
+    return _asset("swagger-ui", name)
+
+
+# static/swagger-ui holds two files of the npm package swagger-ui-dist, unchanged,
+# and its licences. To update: replace them from the package and set the version,
+# which is in the URLs so browsers don't keep the old files.
+_SWAGGER_UI_VERSION = "5.36.0"
+
+
+@app.api_route(
+    "/docs", methods=["GET", "HEAD"], response_class=HTMLResponse, include_in_schema=False
+)
+def api_docs() -> HTMLResponse:
+    return get_swagger_ui_html(
+        openapi_url="/openapi.json",
+        title=f"{app.title} - Swagger UI",
+        swagger_js_url=f"/swagger-ui/swagger-ui-bundle.js?v={_SWAGGER_UI_VERSION}",
+        swagger_css_url=f"/swagger-ui/swagger-ui.css?v={_SWAGGER_UI_VERSION}",
+        swagger_favicon_url="/favicon.svg",
+    )
+
+
+# FastAPI's second docs page showed the same thing; old links still work.
+@app.api_route("/redoc", methods=["GET", "HEAD"], include_in_schema=False)
+def redoc() -> RedirectResponse:
+    return RedirectResponse("/docs")
 
 
 # HEAD too: uptime monitors (e.g. UptimeRobot) check with HEAD by default, and a

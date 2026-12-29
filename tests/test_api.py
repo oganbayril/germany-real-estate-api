@@ -256,6 +256,47 @@ def test_font_route_serves_only_bundled_files(client: TestClient) -> None:
     assert client.head("/fonts/inter-latin-wght-normal.woff2").status_code == 200
 
 
+def test_api_docs_load_nothing_from_other_hosts(client: TestClient) -> None:
+    html = client.get("/docs").text
+    assert "SwaggerUIBundle" in html
+    links = re.findall(r'(?:src|href)="([^"]+)"', html)
+    assert {urlsplit(link).path for link in links} == {
+        "/swagger-ui/swagger-ui-bundle.js",
+        "/swagger-ui/swagger-ui.css",
+        "/favicon.svg",
+    }
+    assert not any(urlsplit(link).netloc for link in links)
+    # exact types: Caddy sends nosniff
+    types = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
+    for link in links:
+        resp = client.get(link)
+        assert resp.status_code == 200, link
+        assert resp.headers["content-type"].startswith(types[Path(urlsplit(link).path).suffix])
+    assert client.get("/openapi.json").json()["info"]["title"] in html
+    assert client.head("/docs").status_code == 200
+
+
+def test_swagger_ui_is_the_published_file_with_its_licence(client: TestClient) -> None:
+    # swagger-ui-dist 5.36.0 from npm; git must not touch the line endings
+    published = {
+        "swagger-ui-bundle.js": "b164c5a22535e40dae08c00271674a67e437ec195098c55fcedf8ffac7ac3c88",
+        "swagger-ui.css": "7eb9f5a125e4bc9b3f0b71869b66d1a3d7c501f972f53d44ef91c2ae6c5bda5e",
+    }
+    assert api_main._SWAGGER_UI_VERSION == "5.36.0"
+    for name, digest in published.items():
+        assert hashlib.sha256(client.get(f"/swagger-ui/{name}").content).hexdigest() == digest
+    assert "Apache License" in client.get("/swagger-ui/LICENSE.txt").text
+    for name in ("NOTICE.txt", "swagger-ui-bundle.js.LICENSE.txt"):
+        assert client.get(f"/swagger-ui/{name}").status_code == 200
+    assert client.get("/swagger-ui/inter-latin-wght-normal.woff2").status_code == 404
+
+
+def test_redoc_leads_to_the_docs(client: TestClient) -> None:
+    resp = client.get("/redoc", follow_redirects=False)
+    assert resp.status_code == 307
+    assert resp.headers["location"] == "/docs"
+
+
 def test_model_card_page(client: TestClient) -> None:
     resp = client.get("/model-card")
     assert resp.status_code == 200

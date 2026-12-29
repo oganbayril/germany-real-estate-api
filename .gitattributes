@@ -7,3 +7,6 @@
 *.joblib binary
 *.sqlite binary
 *.woff2 binary
+
+# Third-party files, kept byte for byte as published
+src/realestate/api/static/swagger-ui/** -text linguist-vendored

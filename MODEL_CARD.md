@@ -441,6 +441,10 @@ Re-run with `realestate-compare-models`.
   skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.
+  - *Too many penthouses and lofts:* 16 % of the search links in use ask for one
+    of the two (11 % of the pages fetched up to 29 December 2026).
+  - *Probably too few new builds:* Immowelt's new-build searches show every visitor
+    a captcha and are skipped, so a new flat is only found through other searches.
 - **Floor was mostly missing until 21 December 2026.** The scraper read "3.
   Geschoss" but not "Geschoss 2/5" or "EG", so only 34 % of listings had a floor
   and none were marked ground floor. Repaired from the stored card line: 70 %.

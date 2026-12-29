@@ -140,6 +140,9 @@ def test_root_serves_demo_page(client: TestClient) -> None:
     # a real form with a submit button, so that Enter sends it
     assert '<form class="card" id="form"' in resp.text
     assert '<button id="go" type="submit">' in resp.text
+    # screen readers are told about the result and about errors
+    assert 'id="announce" role="status"' in resp.text
+    assert 'id="error" role="alert"' in resp.text
     assert "/predict" in resp.text
 
 
@@ -237,6 +240,14 @@ def test_pages_self_host_their_fonts(client: TestClient) -> None:
         resp = client.get(licence)
         assert resp.status_code == 200
         assert "SIL Open Font License" in resp.text
+
+
+def test_robots_txt_allows_crawling(client: TestClient) -> None:
+    resp = client.get("/robots.txt")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/plain")
+    assert resp.text == "User-agent: *\nAllow: /\n"
+    assert client.head("/robots.txt").status_code == 200
 
 
 def test_font_route_serves_only_bundled_files(client: TestClient) -> None:

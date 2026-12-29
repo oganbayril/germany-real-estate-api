@@ -21,7 +21,7 @@ from typing import Annotated
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -143,6 +143,17 @@ def favicon() -> FileResponse:
     return FileResponse(
         _STATIC / "favicon.svg", media_type="image/svg+xml", headers=_STATIC_ASSET_CACHE
     )
+
+
+# Everything here may be crawled; without the file crawlers just log a 404.
+@app.api_route(
+    "/robots.txt",
+    methods=["GET", "HEAD"],
+    response_class=PlainTextResponse,
+    include_in_schema=False,
+)
+def robots() -> str:
+    return "User-agent: *\nAllow: /\n"
 
 
 # Link-preview image for the og:image tag on the demo page (LinkedIn etc.).

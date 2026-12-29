@@ -233,6 +233,11 @@
   input.invalid:focus, select.invalid:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   .field-error { color: var(--accent); font-size: 0.8rem; line-height: 1.35; margin: 6px 0 10px; }
   .field-error:empty { display: none; }
+  /* read out by screen readers, not shown */
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+  }
   #error { display: none; color: var(--accent); font-size: 0.9rem; margin-top: 14px; }
   #error.show { display: block; }
   /* Taller hit area for the colophon links without changing the line spacing */
@@ -329,9 +334,11 @@
     <select id="quarter"><option value="">— any —</option></select>
 
     <button id="go" type="submit">Estimate price</button>
-    <div id="error"></div>
+    <div id="error" role="alert"></div>
   </form>
 
+  <!-- always in the page, or its first message may not be announced -->
+  <div class="sr-only" id="announce" role="status"></div>
   <div class="card" id="result">
     <div class="price" id="price">—</div>
     <div class="price-sub" id="priceSub"></div>
@@ -448,7 +455,7 @@ const FIELDS = {
   city: { input: 'city', label: 'City', unit: '' },
   living_area_sqm: { input: 'area', label: 'Living area', unit: ' m²', missing: 'Please enter the living area.' },
   rooms: { input: 'rooms', label: 'Rooms', unit: '', missing: 'Please enter the number of rooms.' },
-  floor: { input: 'floor', label: 'Floor', unit: '' },
+  floor: { input: 'floor', label: 'Floor', unit: '', whole: true },
   energy_efficiency_class: { input: 'energy', label: 'Energy class', unit: '' },
   quarter: { input: 'quarter', label: 'Quarter', unit: '' },
   condition: { input: 'condition', label: 'Condition', unit: '' },
@@ -492,6 +499,8 @@ function checkForm() {
       if (input.required) message = field.missing;
     } else if (!Number.isFinite(Number(input.value))) {
       message = 'Please enter a number.';
+    } else if (field.whole && !Number.isInteger(Number(input.value))) {
+      message = field.label + ' must be a whole number.';
     } else {
       message = rangeMessage(field, Number(input.value), Number(input.min), Number(input.max));
     }
@@ -544,8 +553,18 @@ function resultNote(data) {
   return note;
 }
 
+// The result as one sentence for screen readers. English number format, unlike
+// the page: an English voice reads "338.556 €" as a decimal.
+function announcement(data) {
+  const euros = (n) => Math.round(n).toLocaleString('en-GB') + ' euros';
+  const range = data.price_range;
+  return 'Estimated price: ' + euros(data.predicted_price_eur) + '.' +
+    (range ? ' Likely asking price: ' + euros(range.low_eur) + ' to ' + euros(range.high_eur) + '.' : '');
+}
+
 $('form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  $('announce').textContent = '';
   $('error').classList.remove('show');
   clearFieldError('city');
   if (!checkForm()) {
@@ -605,6 +624,7 @@ $('form').addEventListener('submit', async (event) => {
     }
     $('note').textContent = resultNote(data);
     $('result').classList.add('show');
+    $('announce').textContent = announcement(data);
   } catch (err) {
     $('error').textContent = err.message;
     $('error').classList.add('show');

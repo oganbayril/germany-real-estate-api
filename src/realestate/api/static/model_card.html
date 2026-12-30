@@ -272,8 +272,9 @@
       Because one number hides all of that, the estimator also shows a
       <strong>likely range</strong>: in testing,
       <span id="rangeShare">8 in 10</span> asking prices fell inside it. For a flat
-      with a known quarter it runs from about <strong id="rangeLow">—</strong> to
-      <strong id="rangeHigh">—</strong> around the estimate<span id="rangeCity"></span>.
+      with a known quarter, floor and energy class it runs from about
+      <strong id="rangeLow">—</strong> to <strong id="rangeHigh">—</strong> around the
+      estimate<span id="rangeBare"></span>.
       It reaches further above the estimate than below because misses scale with
       the price: a flat listed a third above the estimate is as far off as one
       listed a quarter below it.
@@ -475,10 +476,11 @@ function render(m) {
     $('rangeShare').textContent = Math.round(band.level * 10) + ' in 10';
     $('rangeLow').textContent = pctOff(band.log_low);
     $('rangeHigh').textContent = pctOff(band.log_high);
-    const cityBand = m.metrics?.ranges?.holdout_city_only;
-    if (cityBand) {
-      $('rangeCity').textContent = ', and ' + pctOff(cityBand.log_low) + ' to ' +
-        pctOff(cityBand.log_high) + ' from the city alone';
+    // what the estimator shows when only its required fields are filled in
+    const bareBand = m.metrics?.ranges?.holdout_city_only_no_details;
+    if (bareBand) {
+      $('rangeBare').textContent = ', and from ' + pctOff(bareBand.log_low) + ' to ' +
+        pctOff(bareBand.log_high) + ' from city, size and rooms alone';
     }
     $('rangeNote').hidden = false;
   }

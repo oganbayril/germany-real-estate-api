@@ -10,8 +10,8 @@
 First run only: ``uv run --with playwright playwright install chromium``.
 
 Fills the form the way most visitors will: Berlin, 70 m2, 3 rooms, every
-optional field left at its default (no district, floor or energy class -- the
-"city only" case the model is graded on separately). Clicks "Estimate price"
+optional field left at its default (no quarter, floor or energy class -- the
+"city, size and rooms only" case, graded separately). Clicks "Estimate price"
 and waits for the model's answer. Then it lays
 the same page out wide -- title and result on the left, the filled form on the
 right -- keeping the page's own fonts, colours and spacing, grows the title

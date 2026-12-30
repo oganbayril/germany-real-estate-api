@@ -78,8 +78,10 @@ def render(model: dict[str, Any]) -> dict[str, str]:
     trained = datetime.fromisoformat(model["trained_at"])
     day = f"{trained.day} {MONTHS[trained.month - 1]} {trained.year}"
     rows, cities = model["n_rows_total"], model["city_rows"]
-    located, city = (metrics[g]["median_ape_pct"] for g in ("holdout", "holdout_city_only"))
-    low, high = _band(metrics["ranges"]["holdout"])
+    # the most a request can say, and the least the demo accepts
+    full, least = "holdout", "holdout_city_only_no_details"
+    located, bare = (metrics[g]["median_ape_pct"] for g in (full, least))
+    located_range, bare_range = (" to ".join(_band(metrics["ranges"][g])) for g in (full, least))
     newest = metrics["newest"]
     listed = newest["listed_vs_estimate_pct"]
     facts = (model.get("card_facts") or {}).get("reason", "not tested by this model")
@@ -95,9 +97,11 @@ def render(model: dict[str, Any]) -> dict[str, str]:
             f"\nAs of the {day} retrain: {rows:,} listings across {len(cities)} cities, "
             f"model type {model['model_label']}.\nPricing each by a model that saw "
             f"nothing from the day it was scraped, half of\nestimates are within "
-            f"~{located:.0f}% of the asking price when the neighbourhood is known,\n"
-            f"~{city:.0f}% from the city alone, and 8 in 10 asking prices fall within {low} to "
-            f"{high}\nof the estimate, the range the demo shows.\n"
+            f"~{located:.0f}% of the asking price when the neighbourhood, floor and\n"
+            f"energy class are known, and ~{bare:.0f}% from city, size and rooms alone, the "
+            f"least the\ndemo accepts. 8 in 10 asking prices fall within {located_range} of the "
+            f"estimate in\nthe first case and {bare_range} in the second; the demo shows the "
+            "range for the\ndetails it was given.\n"
         ),
         "grades": (
             f"\nThe live model, retrained {day} and graded on all {rows:,} cleaned listings,\n"

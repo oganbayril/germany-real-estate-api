@@ -171,9 +171,11 @@ shows the current numbers.
 <!-- live:summary -->
 As of the 29 December 2026 retrain: 7,367 listings across 10 cities, model type XGBoost.
 Pricing each by a model that saw nothing from the day it was scraped, half of
-estimates are within ~15% of the asking price when the neighbourhood is known,
-~19% from the city alone, and 8 in 10 asking prices fall within −28% to +36%
-of the estimate, the range the demo shows.
+estimates are within ~15% of the asking price when the neighbourhood, floor and
+energy class are known, and ~22% from city, size and rooms alone, the least the
+demo accepts. 8 in 10 asking prices fall within −28% to +36% of the estimate in
+the first case and −34% to +52% in the second; the demo shows the range for the
+details it was given.
 <!-- /live:summary -->
 
 The test used to be a random 20% of listings, which made the model look better
@@ -204,7 +206,7 @@ auto-generated interactive schema, for anyone who wants to see the raw API.
 | `POST /predict` | listing attributes → predicted price, €/m², an 80% price range, the typical % error for that kind of request, and any place it doesn't know in that city |
 | `GET /model-card` | plain-language model card page (filled in live from `/model`) |
 | `GET /model` | version, metrics, feature list, training row count, as JSON |
-| `GET /stats` | listing counts by city, price percentiles, last scrape — straight from the DB |
+| `GET /stats` | listing counts by city, price percentiles, last scrape — straight from the DB, without flats in other towns |
 | `GET /health` | liveness + whether a model is loaded |
 | `GET /docs` | interactive OpenAPI/Swagger UI |
 

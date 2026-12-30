@@ -43,6 +43,17 @@ def test_blocks_quote_the_model() -> None:
     assert "0.5 % below its estimates" in blocks["newest"]
 
 
+def test_summary_gives_the_range_the_demo_shows_by_default() -> None:
+    model = copy.deepcopy(MODEL)
+    least = "holdout_city_only_no_details"
+    model["metrics"][least]["median_ape_pct"] = 21.9
+    model["metrics"]["ranges"][least] = {**_BAND, "log_low": -0.4155, "log_high": 0.4187}
+    summary = " ".join(docs.render(model)["summary"].split())
+    assert "~22% from city, size and rooms alone" in summary
+    assert "−29% to +37% of the estimate in the first case" in summary
+    assert "−34% to +52% in the second" in summary
+
+
 def test_a_model_without_the_few_listings_grade_still_updates_the_docs() -> None:
     label = dict(docs.GRADES)["holdout_quarter_few"]
     assert label in docs.render(MODEL)["grades"]

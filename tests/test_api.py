@@ -304,6 +304,8 @@ def test_model_card_page(client: TestClient) -> None:
     assert "How the price model works" in resp.text
     # Numbers are filled in from the live model, not hard-coded.
     assert "fetch('/model')" in resp.text
+    # the range for the least a visitor can fill in, not only the narrowest one
+    assert "ranges?.holdout_city_only_no_details" in resp.text
     assert client.head("/model-card").status_code == 200
 
 
@@ -628,6 +630,33 @@ def test_stats_endpoint(client: TestClient) -> None:
     assert body["by_city"]["berlin"] == 6
     assert body["price_eur"]["min"] == 300_000
     assert body["last_scrape"]["status"] == "success"
+
+
+def test_stats_leave_out_other_towns(client: TestClient) -> None:
+    before = client.get("/stats").json()
+    with api_main.session_scope() as session:
+        for expose_id, district, postal_code in (
+            ("other-town", "Markkleeberg", "04416"),
+            ("mistyped", None, "04416"),  # the address names Leipzig: still counted
+        ):
+            session.add(
+                Listing(
+                    expose_id=expose_id,
+                    city="leipzig",
+                    price_eur=900_000,
+                    living_area_sqm=80,
+                    district=district,
+                    postal_code=postal_code,
+                )
+            )
+        session.commit()
+
+    body = client.get("/stats").json()
+    assert body["listings_total"] == before["listings_total"] + 1
+    assert body["listings_seen_last_30_days"] == before["listings_seen_last_30_days"] + 1
+    assert body["by_city"]["leipzig"] == before["by_city"]["leipzig"] + 1
+    prices = [300_000 + i * 25_000 for i in range(11)] + [900_000]
+    assert body["price_eur"]["p75"] == np.percentile(prices, 75)
 
 
 def test_locations_grouped_per_city_from_real_data(client: TestClient) -> None:

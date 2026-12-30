@@ -168,7 +168,10 @@ class LastScrape(BaseModel):
 
 
 class StatsResponse(BaseModel):
-    listings_total: int
+    listings_total: int = Field(
+        description="Listings in the cities themselves. Flats found under a city but in another "
+        "town are left out, as in training; so too in the counts and prices below."
+    )
     listings_seen_last_30_days: int = Field(
         description=(
             "Listings a scrape has seen in the last 30 days. Each run samples a slice of "

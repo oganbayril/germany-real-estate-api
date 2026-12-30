@@ -426,9 +426,10 @@ def select_model(
 ) -> Selection:
     """Cross-validate every candidate on the same folds and pick one.
 
-    Ranked by city-only median % error (the demo's default request), then by
-    as-scraped error. The incumbent -- the live model's type -- is kept unless
-    the best candidate beats its city-only error by at least ``margin_pts``.
+    Ranked by city-only median % error (no neighbourhood, like the demo's default
+    request, but keeping floor and energy class), then by as-scraped error. The
+    incumbent -- the live model's type -- is kept unless the best candidate beats
+    its city-only error by at least ``margin_pts``.
     """
     scores = {name: _cv_metrics(x, y, name, cv) for name in candidates}
 

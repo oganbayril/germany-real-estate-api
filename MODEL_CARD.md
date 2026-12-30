@@ -36,7 +36,7 @@ bot wall). Fields therefore come from the results cards only.
   München, so 108 and 61 listings from towns such as Markkleeberg, Wurzen or
   Grünwald counted as those cities. The links are now skipped and cleaning drops
   the listings already stored (a postal code outside the city's and an address
-  naming another place).
+  naming another place); `/stats` leaves them out too.
 - **Target:** the listed **asking** price, not a transaction price.
 - **Size:** grows with every scrape. The model retrains weekly on everything
   collected so far; the live row count is on
@@ -130,10 +130,11 @@ Hold-out is graded once per kind of request the API takes: as scraped; with
 the postal code removed (`holdout_quarter`); with only a district
 (`holdout_district_only`, on the ~8 % of listings that name one); with
 a quarter the model knows from only one or two listings
-(`holdout_quarter_few`, below); with nothing below the city (`holdout_city_only`, what the demo sends unless a
-place is picked); and each again without floor and energy class
-(`_no_details`). `/predict` quotes the grade matching the request. The
-district-only grade is measured on a different and much smaller set (about 560
+(`holdout_quarter_few`, below); with nothing below the city
+(`holdout_city_only`); and each again without floor and energy class
+(`_no_details`). With only its required fields filled in, the demo sends the
+barest of these, `holdout_city_only_no_details`. `/predict` quotes the grade
+matching the request. The district-only grade is measured on a different and much smaller set (about 560
 listings), so it isn't comparable with the rows above. Immowelt's cards named
 the district until its October 2026 layout change (63 % of September's listings,
 2-4 % a month since), so the demo no longer asks for one; the API still takes it.
@@ -324,8 +325,9 @@ Each Saturday `realestate-train`:
    The newest listings are never used for choosing, so their grade is untouched
    by the choice. The hold-out covers all listings, including those the choice
    was made on; picking one of four types can only flatter it slightly.
-2. Ranks them by **city-only median APE** -- the demo's default request, and
-   the main use -- then by as-scraped median APE.
+2. Ranks them by **city-only median APE**, then by as-scraped median APE. Like
+   the demo's default request, city-only names no neighbourhood; unlike it, it
+   keeps the floor and energy class of listings that state them.
 3. Keeps the live model's type unless the best candidate beats it by at least
    `RE_TRAIN_SWITCH_MARGIN_PTS` (default 1) points city-only. The manual runs
    below showed the top two moving by 1-2 points between splits, so a smaller
@@ -389,9 +391,10 @@ neighbourhoods out of code ranges. Experiments on a copy of the live data
   need less code.
 - **LightGBM** wasn't tried: `HistGradientBoostingRegressor` is sklearn's
   histogram-based boosting, modelled on LightGBM, and is already a candidate.
-- **City-only error doesn't move** in any variant: with only city, size and
-  rooms, ~18 % is what the card data supports. Getting below it needs more
-  listing detail, not a different model.
+- **City-only error doesn't move** in any variant: without the neighbourhood,
+  ~18 % is what the card data supports. That is with floor and energy class; for
+  city, size and rooms alone it was [~22 %](#requests-without-floor-or-energy-class).
+  Getting below it needs more listing detail, not a different model.
 
 Because selection ranks on city-only error and keeps the live type unless
 beaten by a point, this was an upgrade of the XGBoost candidate rather than a

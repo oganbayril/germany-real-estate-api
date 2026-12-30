@@ -4,7 +4,7 @@ The weekly retrain already chooses between these automatically (see
 ``train.select_model``, which cross-validates on the training split). This is
 the manual view: the same ``candidates.CANDIDATES``, each fitted the way
 production fits it (location-dropout copies included), graded on a hold-out,
-as scraped and as city-only requests -- what the demo page sends by default.
+as scraped and as city-only requests (floor and energy class kept).
 """
 
 from __future__ import annotations

@@ -27,7 +27,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from realestate import __version__
@@ -43,7 +43,7 @@ from realestate.api.schemas import (
     PriceSummary,
     StatsResponse,
 )
-from realestate.cities import city_name
+from realestate.cities import city_name, is_outside
 from realestate.config import get_settings
 from realestate.data.clean import DEFAULT_BOUNDS
 from realestate.data.features import ENERGY_CLASSES, is_city_name, quarter_from_address
@@ -446,21 +446,25 @@ def model_info(predictor: PredictorDep) -> ModelInfoResponse:
 def stats(request: Request) -> StatsResponse:
     recent = datetime.now(UTC) - timedelta(days=30)
     with session_scope() as session:
-        total = session.scalar(select(func.count()).select_from(Listing)) or 0
+        in_city = _in_its_city(session)
+        total = session.scalar(select(func.count()).select_from(Listing).where(in_city)) or 0
         seen_recently = (
             session.scalar(
-                select(func.count()).select_from(Listing).where(Listing.last_seen_at >= recent)
+                select(func.count())
+                .select_from(Listing)
+                .where(in_city, Listing.last_seen_at >= recent)
             )
             or 0
         )
         by_city = dict(
             session.execute(
                 select(Listing.city, func.count())
+                .where(in_city)
                 .group_by(Listing.city)
                 .order_by(func.count().desc())
             ).all()
         )
-        price_eur = _price_summary(session)
+        price_eur = _price_summary(session, in_city)
         last = session.scalars(
             select(ScrapeRun)
             .where(ScrapeRun.finished_at.is_not(None), ScrapeRun.dry_run.is_(False))
@@ -486,7 +490,20 @@ def stats(request: Request) -> StatsResponse:
     )
 
 
-def _price_summary(session: Session) -> PriceSummary | None:
+def _in_its_city(session: Session) -> ColumnElement[bool]:
+    """Condition leaving out listings from other towns, by the rule cleaning uses.
+
+    The scraper no longer collects them, but the ones from before are still
+    stored. Only a listing that names a district can be one (see ``is_outside``).
+    """
+    named = select(Listing.id, Listing.city, Listing.district, Listing.postal_code).where(
+        Listing.district.is_not(None)
+    )
+    outside = [i for i, *place in session.execute(named) if is_outside(*place)]
+    return Listing.id.not_in(outside)
+
+
+def _price_summary(session: Session, included: ColumnElement[bool]) -> PriceSummary | None:
     """Percentiles in SQL on Postgres; fall back to pulling the column on SQLite.
 
     Over the same price bounds training cleans to, so a placeholder "1 EUR"
@@ -494,7 +511,7 @@ def _price_summary(session: Session) -> PriceSummary | None:
     """
     col = Listing.price_eur
     low, high = DEFAULT_BOUNDS.price_eur
-    present = col.is_not(None) & col.between(low, high)
+    present = included & col.is_not(None) & col.between(low, high)
 
     if session.bind is not None and session.bind.dialect.name == "postgresql":
         row = session.execute(

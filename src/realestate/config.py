@@ -37,8 +37,7 @@ class Settings(BaseSettings):
     # spend requests only on real search pages, not on re-walking the sitemaps.
     scrape_discovery_cache_days: float = 7.0
     scrape_user_agent: str = (
-        "germany-real-estate-api/0.1 (personal portfolio project; "
-        "non-commercial; contact: oganbayril.dev@gmail.com)"
+        "germany-real-estate-api/0.1 (personal portfolio project; non-commercial)"
     )
     scrape_request_timeout_s: float = 30.0
 

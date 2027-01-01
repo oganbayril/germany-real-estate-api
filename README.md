@@ -113,7 +113,7 @@ and, where the card or the search filter it was found under says so, condition,
 building year, rented or vacant, balcony, garden, parking and commission
 (`scraper/card_details.py`; collected since 21 December 2026, not yet used by the
 model). The advert text itself is never stored: it can contain names and phone
-numbers.
+numbers. For private sellers' ads the street isn't stored either.
 
 Only real quarters count as one: the name in an address is checked against the
 city's official list (`data/quarters.json`), and other names for the same quarter

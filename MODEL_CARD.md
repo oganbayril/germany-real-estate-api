@@ -468,6 +468,8 @@ Re-run with `realestate-compare-models`.
     of the two (11 % of the pages fetched up to 29 December 2026).
   - *Probably too few new builds:* Immowelt's new-build searches show every visitor
     a captcha and are skipped, so a new flat is only found through other searches.
+  - *Too few private sellers:* until January 2027 the scraper skipped every ad with
+    a short id, the kind private sellers' ads have.
 - **Floor was mostly missing until 21 December 2026.** The scraper read "3.
   Geschoss" but not "Geschoss 2/5" or "EG", so only 34 % of listings had a floor
   and none were marked ground floor. Repaired from the stored card line: 70 %.

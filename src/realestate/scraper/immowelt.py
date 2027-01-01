@@ -28,6 +28,7 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode
 from realestate.cities import CITIES
 from realestate.config import get_settings
 from realestate.data.features import is_city_name, split_postcode
+from realestate.data.quarters import official_quarter
 from realestate.scraper.base import Fetcher, LayoutChanged, Record, SearchTask
 from realestate.scraper.card_details import card_details, parse_floor, property_type
 
@@ -43,7 +44,12 @@ CITY_TO_IMMOWELT = {c.slug: c.immowelt_slug for c in CITIES.values()}
 _IMMOWELT_TO_CITY = {v: k for k, v in CITY_TO_IMMOWELT.items()}
 
 _LOC_RE = re.compile(r"<loc>([^<]+)</loc>")
-_EXPOSE_RE = re.compile(r"/expose/([0-9a-f-]{36})")
+# A listing's id in its link: a UUID, or 12 letters and digits for ads placed by
+# private sellers (until January 2027 those were skipped). /projekte/expose/ links
+# have ids like the short ones, but for a whole new-build project: _is_project_card
+_UUID_LENGTH = 36
+_EXPOSE_RE = re.compile(r"(?<!/projekte)/expose/([0-9a-f-]{36}|[0-9a-z]{12})(?![0-9a-z-])")
+_PRIVATE_LABEL = "Privat vom Eigentümer"
 # the city segment of a search URL, e.g. "/koln-50769/" or "/frankfurt-am-main-60308/"
 _CITY_SEG_RE = re.compile(r"/([a-z]+(?:-[a-z]+)*)-\d{4,5}/")
 # Search-URL path segments never worth fetching. "/neubau/" (new-build) result
@@ -244,6 +250,8 @@ def _card_record(card: LexborNode, task: SearchTask) -> Record | None:
         return None
 
     address = _tid_text(card, "cardmfe-description-box-address")
+    if address and (len(expose_id) != _UUID_LENGTH or _PRIVATE_LABEL in card.text()):
+        address = _without_street(address, task.city)
     district, postal = _split_address(address)
     if is_city_name(district, task.city):
         district = None  # "Quarter, City (plz)" address: there is no district segment
@@ -354,6 +362,19 @@ def _split_address(text: str | None) -> tuple[str | None, str | None]:
     # district = last comma-separated segment (the others are street / quarter)
     district = without_postal.strip(" ,").split(",")[-1].strip() or None
     return district, postal
+
+
+def _without_street(address: str, city: str) -> str:
+    """A private seller's address cut down to "Quarter, City (plz)".
+
+    The street is often the seller's own home, and the part before the city is
+    theirs to fill in, so nothing of it is stored but a real quarter's name.
+    """
+    places, postal = split_postcode(address)
+    *typed, place = [part.strip() for part in places.split(",")]
+    if typed and official_quarter(city, typed[-1]):
+        place = f"{typed[-1]}, {place}"
+    return f"{place} ({postal})" if postal else place
 
 
 def _energy_class(text: str | None) -> str | None:

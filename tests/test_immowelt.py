@@ -248,7 +248,7 @@ def test_parse_listings_first_card_values(source: ImmoweltSource) -> None:
     records = source.parse_listings(_search_html(), task)
     by_id = {r["expose_id"]: r for r in records}
 
-    first = by_id["1215b46c-9e03-4081-bc72-67209544ff9f"]
+    first = by_id["00000000-0000-4000-8000-000000000001"]
     assert first["price_eur"] == 170_000
     assert first["living_area_sqm"] == 45
     assert first["rooms"] == 2
@@ -257,11 +257,64 @@ def test_parse_listings_first_card_values(source: ImmoweltSource) -> None:
     assert first["energy_efficiency_class"] == "D"
     assert first["raw"]["price_per_sqm"] == pytest.approx(3777.78, abs=0.5)
 
-    second = by_id["9b5ed64e-3bd9-41ef-9ef0-8b138f1c19c0"]
+    second = by_id["00000000-0000-4000-8000-000000000002"]
     assert second["price_eur"] == 310_200
     assert second["living_area_sqm"] == pytest.approx(57.4)
     assert second["floor"] == 2
     assert second["postal_code"] == "10437"
+
+
+# -- private sellers ------------------------------------------------------
+def _ad(listing_id: str, address: str, label: str = "") -> str:
+    return (
+        '<div data-testid="serp-core-classified-card-testid">'
+        f'<a href="https://www.immowelt.de/expose/{listing_id}">x</a><div>{label}</div>'
+        '<div data-testid="cardmfe-price-testid" aria-label="498000 €">498.000 €</div>'
+        '<div data-testid="cardmfe-description-box-text-test-id">'
+        "<div>Wohnung zum Kauf · provisionsfrei</div>"
+        "<div>3 Zimmer · 74 m² · Geschoss 8/9</div></div>"
+        f'<div data-testid="cardmfe-description-box-address">{address}</div></div>'
+    )
+
+
+SHORT_ID, UUID = "26example001", "00000000-0000-4000-8000-000000000201"
+
+
+@pytest.mark.parametrize(
+    ("address", "stored"),
+    [
+        ("Musterstraße 15, Laim, München (80687)", "Laim, München (80687)"),
+        ("Laim, München (80687)", "Laim, München (80687)"),
+        ("Musterstraße 15, München (80687)", "München (80687)"),
+        ("Erika Mustermann, Tel. 0123 456789, München (80687)", "München (80687)"),
+        ("München (80687)", "München (80687)"),
+    ],
+)
+def test_private_sellers_ads_are_stored_without_the_street(
+    source: ImmoweltSource, address: str, stored: str
+) -> None:
+    # every ad of a private-seller search was skipped for its short id, which
+    # also made the page look like a layout change (1 January 2027)
+    task = SearchTask(url="u", city="muenchen")
+    (record,) = source.parse_listings(_ad(SHORT_ID, address), task)
+    assert record["expose_id"] == SHORT_ID
+    assert record["url"] == f"https://www.immowelt.de/expose/{SHORT_ID}"
+    assert (record["price_eur"], record["living_area_sqm"]) == (498_000, 74)
+    assert (record["floor"], record["total_floors"]) == (8, 9)
+    assert record["address"] == stored
+    assert record["postal_code"] == "80687"
+
+    # some private sellers' ads have a long id and say so on the card instead
+    (labelled,) = source.parse_listings(_ad(UUID, address, "Privat vom Eigentümer"), task)
+    assert labelled["address"] == stored
+
+
+def test_agents_ads_keep_their_address(source: ImmoweltSource) -> None:
+    address = "Musterstraße 15, Laim, München (80687)"
+    (record,) = source.parse_listings(
+        _ad(UUID, address, "Anbieter"), SearchTask(url="u", city="muenchen")
+    )
+    assert record["address"] == address
 
 
 # -- Oct 2026 layout ------------------------------------------------------
@@ -273,7 +326,7 @@ def test_parse_listings_2026_10_layout(source: ImmoweltSource) -> None:
     assert len(records) == 5
     by_id = {r["expose_id"]: r for r in records}
 
-    first = by_id["15a88be2-8f1b-4e42-b7fd-d1bcf7af04ea"]
+    first = by_id["00000000-0000-4000-8000-000000000101"]
     assert first["price_eur"] == 275_000
     assert first["living_area_sqm"] == 63
     assert first["rooms"] == 3
@@ -284,7 +337,7 @@ def test_parse_listings_2026_10_layout(source: ImmoweltSource) -> None:
     assert "district" not in first
     assert "energy_efficiency_class" not in first
 
-    second = by_id["9d16279f-9e09-4d46-b31b-9adb51dba7c2"]
+    second = by_id["00000000-0000-4000-8000-000000000102"]
     assert second["living_area_sqm"] == pytest.approx(92.5)
     assert second["energy_efficiency_class"] == "D"
 
@@ -298,7 +351,7 @@ def test_seeing_a_listing_again_keeps_what_an_earlier_card_showed(
     html = (FIXTURES / "search_berlin_2026-10.html").read_text(encoding="utf-8")
     task = SearchTask(url="u", city="berlin")
     full = {r["expose_id"]: r for r in source.parse_listings(html, task)}
-    listing_id = "9d16279f-9e09-4d46-b31b-9adb51dba7c2"
+    listing_id = "00000000-0000-4000-8000-000000000102"
     upsert_listing(db_session, full[listing_id])
 
     # the same card, seen later, shows no energy class
@@ -350,7 +403,7 @@ def test_unparseable_cards_raise_layout_changed(source: ImmoweltSource) -> None:
 
     card = (
         '<div data-testid="serp-core-classified-card-testid">'
-        '<a href="/expose/15a88be2-8f1b-4e42-b7fd-d1bcf7af04ea">x</a>'
+        '<a href="/expose/00000000-0000-4000-8000-000000000101">x</a>'
         '<div data-testid="cardmfe-price-testid" aria-label="275000 €">275.000 €</div>'
         "<div>no key facts anywhere</div></div>"
     )
@@ -407,7 +460,7 @@ def test_a_price_with_cents_is_not_a_hundred_times_too_large(
     # production had 11 like it, 10x or 100x too large.
     card = (
         '<div data-testid="serp-core-classified-card-testid">'
-        '<a href="/expose/15a88be2-8f1b-4e42-b7fd-d1bcf7af04ea">x</a>'
+        '<a href="/expose/00000000-0000-4000-8000-000000000101">x</a>'
         '<div data-testid="cardmfe-price-testid" aria-label="271316.85 €">271.316,85 €</div>'
         f'<div data-testid="cardmfe-keyfacts-testid">{keyfacts}</div></div>'
     )
@@ -432,7 +485,7 @@ def test_neither_the_city_nor_a_mistyped_postcode_is_a_district(
 ) -> None:
     card = (
         '<div data-testid="serp-core-classified-card-testid">'
-        '<a href="/expose/15a88be2-8f1b-4e42-b7fd-d1bcf7af04ea">x</a>'
+        '<a href="/expose/00000000-0000-4000-8000-000000000101">x</a>'
         '<div data-testid="cardmfe-price-testid" aria-label="300000 €">300.000 €</div>'
         '<div data-testid="cardmfe-keyfacts-testid">3 Zimmer · 70 m²</div>'
         f'<div data-testid="cardmfe-description-box-address">{address}</div></div>'

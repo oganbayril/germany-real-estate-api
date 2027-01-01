@@ -115,7 +115,13 @@ systemctl start realestate-train.service    # once the DB has >= RE_MIN_TRAIN_RO
   `RE_SCRAPE_MAX_SEARCH_URLS_PER_CITY=7`, `RE_SCRAPE_DELAY_MIN_S=120` /
   `_MAX_S=240`, and the sitemap-derived URL pool is cached for
   `RE_SCRAPE_DISCOVERY_CACHE_DAYS` (14) so a routine run is ~70 real
-  requests (3-4 hours), skipping the sitemap walk entirely. Delay history: 25-45s
+  requests (3-4 hours), skipping the sitemap walk entirely; a run that does walk
+  them takes about 45 minutes longer. The 7 is an average: cities with more
+  quarters get more pages. Which pages a run opens is explained in
+  `src/realestate/scraper/rotation.py`. It needs no upkeep; `data/immowelt_page_log.json`
+  remembers when each page was opened and how many ads its quarter had, and the
+  scrape email says how many quarters have been visited so far (all of them after
+  about 4 weeks). Deleting that file only starts the round again. Delay history: 25-45s
   (through 2026-09-17, cut off after 0-7 pages most runs) → 45-90s
   (2026-10-03, up to 12 pages on 2 of 3 runs, still one full block) →
   120-240s (2026-10-12), each step a single-variable test to see whether a

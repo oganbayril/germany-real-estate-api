@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from pytest_httpx import HTTPXMock
@@ -365,6 +367,48 @@ def test_a_blocked_sitemap_is_reported_as_blocked(
     assert run.status == "blocked"
     assert stats.status == "blocked"
     assert not (tmp_path / "pool.json").exists()  # nothing worth caching
+
+
+def test_a_run_remembers_what_it_opened_and_reports_progress(
+    wired_db: sessionmaker[Session],
+    settings: Settings,
+    httpx_mock: HTTPXMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fixtures_dir: Path,
+) -> None:
+    base = "https://www.immowelt.de"
+    search = f"{base}/suche/kaufen/wohnung/berlin-10115"
+    mitte, koepenick = f"{search}/mitte-10117/nbh2de1", f"{search}/kopenick-12555/nbh2de2"
+    sub = f"{base}/sitemaps/BUY_APARTMENT_X/x_1.xml"
+    for url, text in {
+        f"{base}/robots.txt": "User-agent: *\nAllow: /",
+        f"{base}/sitemaps/sitemap_index.xml": f"<loc>{sub}</loc>",
+        sub: f"<loc>{mitte}</loc><loc>{koepenick}</loc>",
+    }.items():
+        httpx_mock.add_response(url=url, text=text, is_reusable=True)
+    # only the page of the quarter with fewer stored listings may be asked for
+    html = (fixtures_dir / "immowelt" / "search_berlin_p1.html").read_text("utf-8")
+    httpx_mock.add_response(url=koepenick, text=html)
+    session = wired_db()
+    session.add(
+        Listing(
+            expose_id="a", city="berlin", address="Mitte, Mitte (10117)", url="u", price_eur=1e5
+        )
+    )
+    session.commit()
+    monkeypatch.setattr(
+        "realestate.scraper.immowelt.get_settings",
+        lambda: settings.model_copy(update={"data_dir": tmp_path}),
+    )
+
+    stats = pipeline.run_scrape(cities=["berlin"], max_search_urls_per_city=1, settings=settings)
+
+    assert stats.status == "success"
+    assert stats.listings_new == 6
+    assert stats.progress == "quarters visited so far: 1 of 2"
+    opened = json.loads((tmp_path / "immowelt_page_log.json").read_text("utf-8"))
+    assert opened[koepenick]["offers"] == 1
 
 
 class InterruptedSource(FakeSource):

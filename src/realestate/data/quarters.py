@@ -48,6 +48,27 @@ _LOOKUP: dict[str, dict[str, str]] = {
     for city, d in _DATA.items()
 }
 
+# as in Immowelt's links, which drop the dots of an umlaut: "lubars" is Lübars
+_LINK_UMLAUTS = str.maketrans({"ä": "a", "ö": "o", "ü": "u", "ß": "ss"})
+
+
+def _link_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower().translate(_LINK_UMLAUTS))
+
+
+_LINK_LOOKUP: dict[str, dict[str, str]] = {
+    city: {
+        **{_link_key(alias): name for alias, name in d["aliases"].items()},
+        **{_link_key(name): name for name in d["names"]},
+    }
+    for city, d in _DATA.items()
+}
+
+
+def quarter_from_link(city: str, slug: str) -> str | None:
+    """The quarter an Immowelt link names, e.g. "franzosisch-buchholz"."""
+    return _LINK_LOOKUP.get(city, {}).get(_link_key(slug))
+
 
 def official_quarter(city: object, name: object) -> str | None:
     """The quarter of ``city`` that ``name`` means, or None if it isn't one."""

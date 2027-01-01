@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from realestate.data.features import quarter_from_address
 from realestate.db.models import Listing, ListingPriceHistory, ScrapeRun, utcnow
 
 # Fields a parsed record may set directly on Listing.
@@ -97,6 +99,19 @@ def upsert_listing(
 
     session.flush()
     return UpsertResult(listing=listing, is_new=is_new, price_changed=price_changed)
+
+
+def listings_per_quarter(session: Session) -> Counter[tuple[str, str]]:
+    """How many listings are stored per (city, quarter). An ad posted twice
+    counts once, as it does in training."""
+    rows = session.execute(
+        select(Listing.city, Listing.address, Listing.price_eur, Listing.living_area_sqm).distinct()
+    )
+    return Counter(
+        (city, quarter)
+        for city, address, _, _ in rows
+        if (quarter := quarter_from_address(address, city))
+    )
 
 
 def abort_stale_runs(session: Session, *, older_than: timedelta = timedelta(hours=12)) -> list[int]:

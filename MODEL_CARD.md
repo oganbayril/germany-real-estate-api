@@ -464,8 +464,13 @@ Re-run with `realestate-compare-models`.
   skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.
-  - *Too many penthouses and lofts:* 16 % of the search links in use ask for one
-    of the two (11 % of the pages fetched up to 29 December 2026).
+  - *Uneven between quarters:* until January 2027 the search links in use
+    included a page for only about 30 % of the quarters; the others were found
+    through citywide searches alone. Since then every quarter is visited in turn,
+    those with the fewest listings for the ads they have more often, so this should
+    even out over the following months.
+  - *Too many penthouses and lofts:* 11 % of the pages fetched up to 29 December
+    2026 were searches for one of the two. They are no longer opened.
   - *Probably too few new builds:* Immowelt's new-build searches show every visitor
     a captcha and are skipped, so a new flat is only found through other searches.
   - *Too few private sellers:* until January 2027 the scraper skipped every ad with

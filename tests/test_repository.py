@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from realestate.db.models import Listing, ListingPriceHistory
 from realestate.db.repository import (
     finish_scrape_run,
+    listings_per_quarter,
     start_scrape_run,
     upsert_listing,
 )
@@ -82,3 +83,23 @@ def test_scrape_run_lifecycle(db_session: Session) -> None:
     assert run.finished_at is not None
     assert run.listings_new == 1
     assert run.pages_fetched == 2
+
+
+def test_listings_per_quarter(db_session: Session) -> None:
+    for i, (city, address, price) in enumerate(
+        [
+            ("berlin", "Musterstraße 1, Wedding, Mitte (13347)", 200_000.0),
+            ("berlin", "Musterstraße 1, Wedding, Mitte (13347)", 200_000.0),  # posted twice
+            ("berlin", "Wedding, Mitte (13347)", 300_000.0),
+            ("berlin", "Mitte (10117)", 400_000.0),  # no quarter in it
+            ("berlin", "Traumwohnung, Mitte (10117)", 400_000.0),  # nor here
+            ("hannover", "Mitte, Hannover (30159)", 250_000.0),
+            ("hannover", None, 250_000.0),
+        ]
+    ):
+        record = _record(expose_id=str(i), city=city, address=address, price_eur=price)
+        upsert_listing(db_session, record)
+    assert listings_per_quarter(db_session) == {
+        ("berlin", "Wedding"): 2,
+        ("hannover", "Mitte"): 1,
+    }

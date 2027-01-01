@@ -13,7 +13,7 @@ in a flat's details, get a price). Also `/docs`, `/predict`, `/model`, `/stats`.
 See [/model-card](https://germany-real-estate.oganbayril.com/model-card) for a
 plain-language summary, or [MODEL_CARD.md](MODEL_CARD.md) for the technical one.
 
-The scraper collects listings gently (7 search pages per city across 10 cities,
+The scraper collects listings gently (70 search pages a run across 10 cities,
 120-240s between requests, a 2-week URL-discovery cache). Immowelt's DataDome
 bot-protection cut most runs short at faster paces; at this one, no run since
 mid-October has hit an IP-wide block. (Late-November runs did end early, on
@@ -103,6 +103,10 @@ It is deliberately low-volume and non-evasive: single-threaded, 120-240s jittere
 delay, three runs a week, honest descriptive User-Agent, respects `robots.txt`,
 scoped to 10 cities, no proxy rotation or browser emulation. Listing URLs come from Immowelt's own
 published XML sitemaps rather than from reverse-engineering its internal API.
+About 70% of a run's pages visit single quarters in turn, so that all 564 with a
+page of their own come round at least every two months or so, and more often the fewer
+listings are stored for the ads a quarter has; the rest are citywide searches
+([rotation.py](src/realestate/scraper/rotation.py)).
 Raw scraped data and DB dumps are never committed; the repo ships code plus a
 small sanitized sample fixture only.
 

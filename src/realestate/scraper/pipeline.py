@@ -17,6 +17,7 @@ from realestate.db.models import ScrapeRun
 from realestate.db.repository import (
     abort_stale_runs,
     finish_scrape_run,
+    listings_per_quarter,
     start_scrape_run,
     upsert_listing,
 )
@@ -44,6 +45,7 @@ class ScrapeStats:
     errors: list[str] = field(default_factory=list)
     first_block: dict[str, Any] | None = None
     status: str = "running"
+    progress: str | None = None  # what the source says about its coverage
 
     def as_counts(self) -> dict[str, int]:
         return {
@@ -70,7 +72,12 @@ def run_scrape(
         if max_search_urls_per_city is not None
         else settings.scrape_max_search_urls_per_city
     )
-    source = source or ImmoweltSource(cities=cities, max_search_urls_per_city=cap)
+    if source is None:
+        with session_scope() as session:
+            listings = listings_per_quarter(session)
+        source = ImmoweltSource(
+            cities=cities, max_search_urls_per_city=cap, listings=listings, dry_run=dry_run
+        )
 
     stats = ScrapeStats()
     client = ScrapeClient(
@@ -134,6 +141,8 @@ def run_scrape(
         stats.status = status
         diagnostics = _diagnostics(client.request_log, settings, cap)
         stats.first_block = diagnostics["first_block"]
+        if isinstance(source, ImmoweltSource):
+            stats.progress = source.progress()
         with session_scope() as session:
             run = session.get(ScrapeRun, run_id)
             if run is not None:

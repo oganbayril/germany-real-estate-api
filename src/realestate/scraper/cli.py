@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-searches",
         type=int,
         default=settings.scrape_max_search_urls_per_city,
-        help="Max search-results URLs to visit per city.",
+        help="Search-results pages to open per city, on average over the cities.",
     )
     run.add_argument(
         "--dry-run",
@@ -87,6 +87,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"new={stats.listings_new} updated={stats.listings_updated} "
         f"price_changes={stats.price_changes} errors={len(stats.errors)}"
     )
+    if stats.progress:
+        summary += "\n" + stats.progress
     if stats.first_block:
         summary += "\n" + _describe_block(stats.first_block)
     print(summary)

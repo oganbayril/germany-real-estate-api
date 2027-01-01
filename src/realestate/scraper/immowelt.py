@@ -1,12 +1,12 @@
 """Immowelt source.
 
 Discovery walks the site's published XML sitemaps: the sitemap index links to
-per-category sub-sitemaps, and the buy/apartment ones list district- and
-filter-scoped search URLs (each its own page-1 result set of ~30 listings).
-The city-matching URLs are cached to a JSON file and reused for
-``scrape_discovery_cache_days`` -- so most runs spend their (rate-limited,
-DataDome-watched) requests only on real search pages. Each run scrapes a fresh
-random slice of the pool.
+per-category sub-sitemaps, and the buy/apartment ones list search URLs, one per
+place and filter ("3 rooms in Neukölln"), each its own page of ~30 listings. The
+ones for a real quarter of our cities, or for a whole city, are cached to a JSON
+file and reused for ``scrape_discovery_cache_days``, so most runs spend their
+(rate-limited, DataDome-watched) requests only on real search pages. Which of
+them a run opens is decided in ``realestate.scraper.rotation``.
 
 We do not fetch expose pages -- Immowelt guards them with DataDome. Everything is
 parsed from the search-results cards (server-rendered ``data-testid`` blocks);
@@ -19,7 +19,7 @@ import json
 import logging
 import random
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -27,17 +27,17 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 from realestate.cities import CITIES
 from realestate.config import get_settings
-from realestate.data.features import is_city_name, split_postcode
-from realestate.data.quarters import official_quarter
+from realestate.data.features import is_city_name, quarter_from_address, split_postcode
+from realestate.data.quarters import official_quarter, quarter_from_link
 from realestate.scraper.base import Fetcher, LayoutChanged, Record, SearchTask
 from realestate.scraper.card_details import card_details, parse_floor, property_type
+from realestate.scraper.rotation import PageLog, SearchPage, choose_pages, count_quarters
 
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://www.immowelt.de"
 SITEMAP_INDEX = f"{BASE_URL}/sitemaps/sitemap_index.xml"
-_POOL_PER_CITY = 80  # search URLs kept per city in the discovery cache
-_INCOMPLETE_CACHE_AGE = timedelta(days=1)  # see _load_pool
+_INCOMPLETE_CACHE_AGE = timedelta(days=1)  # see _is_current
 
 # our canonical city slug -> the slug Immowelt uses in URLs (see realestate.cities)
 CITY_TO_IMMOWELT = {c.slug: c.immowelt_slug for c in CITIES.values()}
@@ -50,26 +50,88 @@ _LOC_RE = re.compile(r"<loc>([^<]+)</loc>")
 _UUID_LENGTH = 36
 _EXPOSE_RE = re.compile(r"(?<!/projekte)/expose/([0-9a-f-]{36}|[0-9a-z]{12})(?![0-9a-z-])")
 _PRIVATE_LABEL = "Privat vom Eigentümer"
-# the city segment of a search URL, e.g. "/koln-50769/" or "/frankfurt-am-main-60308/"
-_CITY_SEG_RE = re.compile(r"/([a-z]+(?:-[a-z]+)*)-\d{4,5}/")
-# Search-URL path segments never worth fetching. "/neubau/" (new-build) result
-# pages sit behind a DataDome captcha for every visitor, home connections
-# included (checked 2026-11-29): each one cost three blocked attempts, and
-# until a single blocked URL stopped being fatal, it ended the whole run.
-# The other two are named like the city but cover the county around it (the
-# number is the official county key, not a postal code). Listings from
-# Markkleeberg, Grünwald and the like came in through them.
-_SKIP_SEGMENTS = ("/neubau/", "/leipzig-14729/", "/munchen-09184/")
+# A search URL: filters (and sometimes the state), the city, the quarter if it is
+# for one, and an id whose letters say what kind of place it is, e.g.
+# ".../wohnung/zimmer-3/berlin-10115/karlshorst-10318/nbh2de123" or
+# ".../wohnung/mit-garten/sachsen/leipzig-04103/ad08de1".
+_SEARCH_URL_RE = re.compile(
+    r"/suche/kaufen/wohnung/(?P<filters>(?:[^/]+/)*?)(?P<city>[a-z]+(?:-[a-z]+)*)-\d{4,5}/"
+    r"(?:(?P<place>[^/]+)-\d{4,5}/)?(?P<kind>[a-z]+\d*)de\d+/?$"
+)
+# Searches never worth fetching. "neubau" (new-build) result pages sit behind a
+# DataDome captcha for every visitor, home connections included (checked
+# 2026-11-29): each one cost three blocked attempts, and until a single blocked
+# URL stopped being fatal, it ended the whole run. The others show few flats, and
+# unusual ones: a fifth of the pages opened until January 2027, for 6% of the
+# new listings.
+_SKIP_FILTERS = frozenset({"neubau", "penthouse", "loft", "zimmer-5"})
+_COUNTY = "ad06"  # named like the city, but for the county around it
+_QUARTER = "nbh"  # the other pages with a place are for boroughs
+
+# The apartment sub-sitemaps, in the order they are walked: unfiltered, then
+# those with a page per quarter, then those that only cover boroughs and cities.
+# Any others come last, so a renamed one is still found.
+_SITEMAP_ORDER = (
+    "_APARTMENT_INVESTMENT-NEW-BUILD-PROJECTED-RESALE/",
+    "_ROOMS-MIN3-",
+    "_ROOMS-MIN2-",
+    "_ROOMS-MIN1-",
+    "_ROOMS-MIN4-",
+    "_WITH-BALCONY",
+    "_WITH-PARKING",
+    "_YEARCONSTRUC",
+    "_NEED-OF-RENOVATION",
+    "_WITH-COMMISSION-FREE",
+    "_WITH-GARDEN",
+    "_PRIVATE",
+)
+_SKIP_SITEMAPS = ("RENT", "_PENTHOUSE", "_LOFT", "_ROOMS-MIN5-", "_APARTMENT_NEW-BUILD/")
+# At 2-4 minutes each, about 40 minutes on top of a run's own 3-4 hours (the
+# systemd unit stops a run after 5).
+_MAX_SITEMAPS = 14
 
 
-def _fetchable(url: str) -> bool:
-    return not any(seg in url for seg in _SKIP_SEGMENTS)
+def _sitemap_rank(url: str) -> tuple[int, int]:
+    known = (i for i, part in enumerate(_SITEMAP_ORDER) if part in url)
+    return next(known, len(_SITEMAP_ORDER)), len(url)
+
+
+def _search_pages(urls: Iterable[str], cities: Iterable[str]) -> list[SearchPage]:
+    """The pages worth opening: of one of ``cities``, for all of it or for one
+    of its real quarters."""
+    wanted = set(cities)
+    pages: dict[str, tuple[SearchPage, bool]] = {}
+    for url in urls:
+        match = _SEARCH_URL_RE.search(url)
+        city = _IMMOWELT_TO_CITY.get(match["city"]) if match else None
+        if match is None or city not in wanted or match["kind"] == _COUNTY:
+            continue
+        filters = match["filters"].split("/")[:-1]
+        if not _SKIP_FILTERS.isdisjoint(filters):
+            continue
+        quarter = quarter_from_link(city, match["place"]) if match["place"] else None
+        if match["place"] and quarter is None:
+            continue  # a borough, or a name that isn't a quarter's
+        page = SearchPage(url, city, quarter, filtered=bool(filters))
+        pages[url] = page, match["kind"].startswith(_QUARTER)
+    # A borough named after one of its quarters ("Neukölln") is the wider area:
+    # only used where the quarter has no page of its own.
+    own = {(page.city, page.quarter) for page, for_quarter in pages.values() if for_quarter}
+    return [
+        page
+        for page, for_quarter in pages.values()
+        if page.quarter is None or for_quarter or (page.city, page.quarter) not in own
+    ]
 
 
 _NUM_RE = re.compile(r"-?\d[\d.]*(?:,\d+)?")
 _THOUSANDS_RE = re.compile(r"-?[1-9]\d{0,2}(?:\.\d{3})+")  # "271.316", "1.995.000"
 _MIN_CARDS_FOR_LAYOUT_CHECK = 5
 _KEYFACTS_RE = re.compile(r"\d\s*(?:Zimmer|m²)")
+# "Wohnung kaufen in Berlin - 10.028 Angebote ab 1.200 Euro | immowelt"; a
+# quarter with only a few ads has no number there
+_TITLE_COUNT_RE = re.compile(r"(\d[\d.]*) Angebot")
+_FULL_PAGE = 25  # cards; a full page has 30
 
 
 class ImmoweltSource:
@@ -81,69 +143,111 @@ class ImmoweltSource:
         *,
         cities: list[str] | None = None,
         max_search_urls_per_city: int = 40,
+        listings: Mapping[tuple[str, str], int] | None = None,
         cache_path: Path | None = None,
         cache_max_age_days: float | None = None,
+        page_log_path: Path | None = None,
+        dry_run: bool = False,
         rng: random.Random | None = None,
     ) -> None:
+        """``max_search_urls_per_city`` is an average: cities with more quarters
+        get more pages. ``listings`` says how many listings are stored per
+        (city, quarter). A dry run stores none, so it doesn't use up the pages'
+        turns either."""
         self.cities = [c for c in (cities or list(CITY_TO_IMMOWELT)) if c in CITY_TO_IMMOWELT]
         self.max_search_urls_per_city = max_search_urls_per_city
+        self._listings = listings or {}
         settings = get_settings()
         self._cache_path = cache_path or (settings.data_dir / "immowelt_search_urls.json")
         if cache_max_age_days is None:
             cache_max_age_days = settings.scrape_discovery_cache_days
         self._cache_max_age = timedelta(days=cache_max_age_days)
+        self._page_log = PageLog(
+            page_log_path or self._cache_path.with_name("immowelt_page_log.json"),
+            read_only=dry_run,
+        )
         self._rng = rng or random.Random()
+        self._pages: dict[str, SearchPage] = {}
 
     # -- discovery ----------------------------------------------------------
     def discover(self, fetch: Fetcher) -> Iterator[SearchTask]:
-        """Yield a fresh random slice of the cached search-URL pool.
+        """Yield this run's search pages.
 
-        The pool is (re)built from the sitemaps only when the cache is missing or
-        older than ``cache_max_age_days``.
+        The sitemaps are only walked when the cache of search pages is missing
+        or older than ``cache_max_age_days``.
         """
-        pool = self._load_pool()
-        if pool is None:
-            pool, complete = self._build_pool(fetch)
-            if pool:
-                self._save_pool(pool, complete=complete)
+        pages = self._known_pages(fetch)
+        self._pages = {page.url: page for page in pages}
+        chosen = choose_pages(
+            pages,
+            self._page_log,
+            pages_per_city=self.max_search_urls_per_city,
+            listings=self._listings,
+            rng=self._rng,
+            now=datetime.now(UTC),
+        )
+        log.info("opening %d search pages; %s", len(chosen), self.progress())
+        for page in chosen:
+            self._page_log.mark_opened(page, datetime.now(UTC))
+            yield SearchTask(url=page.url, city=page.city)
 
-        by_city: dict[str, list[str]] = {}
-        for city, url in pool:
-            by_city.setdefault(city, []).append(url)
-        for city, urls in sorted(by_city.items()):
-            self._rng.shuffle(urls)
-            for url in urls[: self.max_search_urls_per_city]:
-                yield SearchTask(url=url, city=city)
+    def progress(self) -> str:
+        """For the run's log and mail: how far the first round has come."""
+        counted, every = count_quarters(self._pages.values(), self._page_log)
+        return f"quarters visited so far: {counted} of {every}"
 
     # -- discovery cache -------------------------------------------------
-    def _load_pool(self) -> list[tuple[str, str]] | None:
+    def _known_pages(self, fetch: Fetcher) -> list[SearchPage]:
+        cache = self._read_cache()
+        known = _search_pages(cache["pages"], self.cities) if cache else []
+        if cache and known and self._is_current(cache):
+            log.info("discovery cache hit: %d pages (built %s)", len(known), cache["built_at"][:10])
+            return known
+        found, complete = self._walk_sitemaps(fetch)
+        # Pages from the last walk stand in for what didn't load this time.
+        pages = (
+            found
+            if complete and found
+            else list({page.url: page for page in [*known, *found]}.values())
+        )
+        if found:  # otherwise the next run tries again
+            self._save_cache(pages, complete=complete)
+        for city in self.cities:
+            if not any(page.city == city for page in pages):
+                log.warning(
+                    "no search pages found for %s (immowelt slug %r) -- check realestate/cities.py",
+                    city,
+                    CITY_TO_IMMOWELT[city],
+                )
+        return pages
+
+    def _read_cache(self) -> dict | None:
+        """None if there is none, or it is from before January 2027, when it
+        held only a few pages per city (under another key)."""
         try:
             data = json.loads(self._cache_path.read_text("utf-8"))
-            built_at = datetime.fromisoformat(data["built_at"])
-        except (OSError, KeyError, ValueError):
+            datetime.fromisoformat(data["built_at"])
+            return data if isinstance(data["pages"], list) else None
+        except (OSError, KeyError, ValueError, TypeError):
             return None
+
+    def _is_current(self, cache: dict) -> bool:
         # A walk that a failed fetch cut short is only kept for a day: long
         # enough not to re-walk on every run, short enough that a blocked
         # sitemap doesn't thin the pool for the whole cache age.
-        max_age = self._cache_max_age if data.get("complete", True) else _INCOMPLETE_CACHE_AGE
-        if datetime.now(UTC) - built_at > max_age:
+        max_age = self._cache_max_age if cache["complete"] else _INCOMPLETE_CACHE_AGE
+        if datetime.now(UTC) - datetime.fromisoformat(cache["built_at"]) > max_age:
             log.info("discovery cache is stale; rebuilding from sitemaps")
-            return None
-        # _fetchable also filters caches built before a segment was skipped
-        pool = [(c, u) for c, u in data.get("urls", []) if c in self.cities and _fetchable(u)]
-        # Caches from before this was recorded: the cities they have urls for.
-        built_for = set(data.get("cities") or {c for c, _ in data.get("urls", [])})
-        missing = set(self.cities) - built_for
+            return False
+        missing = set(self.cities) - set(cache["cities"])
         if missing:
             # a city was just added to RE_SCRAPE_CITIES: don't wait out the cache age.
             # (One that was asked for but found no urls doesn't trigger this again.)
             log.info("discovery cache was not built for %s; rebuilding", ", ".join(sorted(missing)))
-            return None
-        if pool:
-            log.info("discovery cache hit: %d urls (built %s)", len(pool), data["built_at"][:10])
-        return pool or None
+            return False
+        return True
 
-    def _save_pool(self, pool: list[tuple[str, str]], *, complete: bool = True) -> None:
+    def _save_cache(self, pages: list[SearchPage], *, complete: bool) -> None:
         try:
             self._cache_path.parent.mkdir(parents=True, exist_ok=True)
             self._cache_path.write_text(
@@ -152,7 +256,7 @@ class ImmoweltSource:
                         "built_at": datetime.now(UTC).isoformat(),
                         "cities": sorted(self.cities),
                         "complete": complete,
-                        "urls": [list(p) for p in pool],
+                        "pages": [page.url for page in pages],
                     }
                 ),
                 "utf-8",
@@ -160,54 +264,29 @@ class ImmoweltSource:
         except OSError as exc:
             log.warning("could not write discovery cache %s: %s", self._cache_path, exc)
 
-    def _build_pool(self, fetch: Fetcher) -> tuple[list[tuple[str, str]], bool]:
-        """Walk the sitemaps, spreading the pool across the filter slices they
-        expose. Returns the pool and whether every sitemap it needed loaded."""
-        wanted = {CITY_TO_IMMOWELT[c] for c in self.cities}
+    def _walk_sitemaps(self, fetch: Fetcher) -> tuple[list[SearchPage], bool]:
+        """The search pages the sitemaps list, and whether every sitemap loaded."""
         try:
             index_xml = fetch(SITEMAP_INDEX)
         except Exception as exc:  # noqa: BLE001 - discovery failure is non-fatal
             log.error("could not fetch sitemap index: %s", exc)
             return [], False
-
         sub_sitemaps = [
-            loc for loc in _LOC_RE.findall(index_xml) if "_APARTMENT_" in loc and "RENT" not in loc
+            loc
+            for loc in _LOC_RE.findall(index_xml)
+            if "_APARTMENT_" in loc and not any(part in loc for part in _SKIP_SITEMAPS)
         ]
-        quota = max(1, _POOL_PER_CITY // 10)
-        per_city = dict.fromkeys(wanted, 0)
-        seen: set[str] = set()
-        pool: list[tuple[str, str]] = []
+        urls: list[str] = []
         complete = True
-        for sub_url in sub_sitemaps:
-            if all(n >= _POOL_PER_CITY for n in per_city.values()):
-                break
+        for sub_url in sorted(sub_sitemaps, key=_sitemap_rank)[:_MAX_SITEMAPS]:
             try:
-                sub_xml = fetch(sub_url)
+                urls += _LOC_RE.findall(fetch(sub_url))
             except Exception as exc:  # noqa: BLE001
                 log.warning("skipping sub-sitemap %s: %s", sub_url, exc)
                 complete = False
-                continue
-            taken = dict.fromkeys(wanted, 0)
-            for url in _LOC_RE.findall(sub_xml):
-                match = _CITY_SEG_RE.search(url)
-                if not match or url in seen or not _fetchable(url):
-                    continue
-                slug = match.group(1)
-                if slug not in wanted or per_city[slug] >= _POOL_PER_CITY or taken[slug] >= quota:
-                    continue
-                seen.add(url)
-                per_city[slug] += 1
-                taken[slug] += 1
-                pool.append((_IMMOWELT_TO_CITY[slug], url))
-        log.info("built discovery pool: %d urls across %d cities", len(pool), len(per_city))
-        for slug, n in sorted(per_city.items()):
-            if n == 0:
-                log.warning(
-                    "no search urls found for %s (immowelt slug %r) -- check realestate/cities.py",
-                    _IMMOWELT_TO_CITY[slug],
-                    slug,
-                )
-        return pool, complete
+        pages = _search_pages(urls, self.cities)
+        log.info("found %d search pages in the sitemaps", len(pages))
+        return pages, complete
 
     # -- parsing ----------------------------------------------------------
     def parse_listings(self, html: str, task: SearchTask) -> list[Record]:
@@ -228,7 +307,38 @@ class ImmoweltSource:
                 f"{len(listing_cards)} listing cards on {task.url} but none parsed -- "
                 "immowelt's card markup has probably changed"
             )
+        self._count_offers(task, tree, cards, records.values())
         return list(records.values())
+
+    def _count_offers(
+        self,
+        task: SearchTask,
+        tree: LexborHTMLParser,
+        cards: list[LexborNode],
+        records: Iterable[Record],
+    ) -> None:
+        """Note how many ads the page's quarter has that we could store.
+
+        The title counts all ads of the search, also units of new-build projects,
+        which are skipped, and ads of other quarters (on a borough's page). So
+        that number is scaled by the share of cards that are neither.
+        """
+        page = self._pages.get(task.url)
+        title = tree.css_first("title")
+        if page is None or page.quarter is None or page.filtered or title is None:
+            return
+        if "kaufen" not in title.text():
+            return  # not a results page
+        usable = sum(
+            quarter_from_address(record.get("address"), page.city) == page.quarter
+            for record in records
+        )
+        match = _TITLE_COUNT_RE.search(title.text())
+        total = _num(match[1]) if match else None
+        if total and total > len(cards) >= _FULL_PAGE:
+            # never 0: the ads beyond the first page may well be usable
+            usable = max(1, round(total * usable / len(cards)))
+        self._page_log.note_offers(page, usable, datetime.now(UTC))
 
 
 # --------------------------------------------------------------------------

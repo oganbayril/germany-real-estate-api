@@ -18,7 +18,7 @@ from realestate.data.features import (
     quarter_from_address,
     target_to_price,
 )
-from realestate.data.quarters import QUARTERS, official_quarter
+from realestate.data.quarters import QUARTERS, official_quarter, quarter_from_link
 
 
 def _raw(**over: object) -> dict[str, object]:
@@ -200,6 +200,21 @@ def test_every_city_has_its_quarters() -> None:
         assert len(names) >= 25
         # no two entries for one quarter, and each name finds itself
         assert [official_quarter(city, name) for name in names] == list(names)
+
+
+@pytest.mark.parametrize(
+    ("city", "slug", "quarter"),
+    [
+        ("berlin", "franzosisch-buchholz", "Französisch Buchholz"),
+        ("berlin", "weissensee", "Weißensee"),
+        ("dresden", "hosterwitz-pillnitz", "Hosterwitz/Pillnitz"),
+        ("frankfurt", "kalbach", "Kalbach-Riedberg"),  # one of its other names
+        ("berlin", "treptow-kopenick", None),  # a borough
+        ("hamburg", "weissensee", None),  # another city's
+    ],
+)
+def test_quarter_from_link(city: str, slug: str, quarter: str | None) -> None:
+    assert quarter_from_link(city, slug) == quarter
 
 
 def test_single_row_inference_path_has_no_target() -> None:

@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from realestate.data.quarters import QUARTERS
 from realestate.model import registry
 from realestate.model import train as train_mod
 from realestate.model.candidates import CANDIDATES
@@ -39,7 +40,7 @@ def synthetic_listings() -> pd.DataFrame:
             "city": cities,
             "district": rng.choice(["A", "B", "C", "D"], n),
             "postal_code": rng.choice(["10115", "20095", "04103"], n),
-            "address": "Somewhere, District (10115)",
+            "address": [f"{QUARTERS[c][0]}, District (10115)" for c in cities],
             "price_eur": price,
             "living_area_sqm": area,
             "rooms": rooms,
@@ -71,7 +72,7 @@ def located_listings() -> pd.DataFrame:
                         "city": city,
                         "district": district,
                         "postal_code": plz,
-                        "address": f"Street 1, {district} ({plz})",
+                        "address": f"{QUARTERS[city][0]}, {district} ({plz})",
                         "living_area_sqm": area,
                         "rooms": float(np.clip(round(area / 28), 1, 6)),
                         "price_eur": area * rate * district_factor * rng.normal(1.0, 0.06),
@@ -123,7 +124,7 @@ def test_metadata_lists_places_per_city(located_listings: pd.DataFrame) -> None:
     places = train_model(located_listings, seed=0).metadata["places"]
     assert set(places) == set(CITY_RATES)
     assert places["berlin"]["district"] == [f"berlin-d{d}" for d in range(4)]
-    assert places["berlin"]["quarter"] == ["Street 1"]
+    assert places["berlin"]["quarter"] == [QUARTERS["berlin"][0]]
     assert places["muenchen"]["postal_prefix"] == ["000", "100", "200", "300"]
 
 
@@ -288,7 +289,9 @@ def _dated(df: pd.DataFrame) -> pd.DataFrame:
     """With first-seen dates and, like real cards, an address per flat."""
     out = df.copy()
     out["first_seen_at"] = pd.date_range("2026-09-01", periods=len(out), freq="h", tz="UTC")
-    out["address"] = [f"Str. {i}, Quarter {i % 5}, District (10115)" for i in range(len(out))]
+    out["address"] = [
+        f"Str. {i}, {QUARTERS[city][i % 5]}, District (10115)" for i, city in enumerate(out["city"])
+    ]
     return out
 
 

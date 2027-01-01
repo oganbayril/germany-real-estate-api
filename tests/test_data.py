@@ -18,6 +18,7 @@ from realestate.data.features import (
     quarter_from_address,
     target_to_price,
 )
+from realestate.data.quarters import QUARTERS, official_quarter
 
 
 def _raw(**over: object) -> dict[str, object]:
@@ -151,7 +152,7 @@ def test_quarter_extracted_from_address() -> None:
     df = pd.DataFrame(
         [
             _raw(address="Berlichingenstraße 15, Moabit, Mitte (10553)"),
-            _raw(address="Winterhude, Nord (22299)"),
+            _raw(address="Winterhude, Nord (22299)", city="hamburg"),
             _raw(address="Mitte (10559)"),
         ]
     )
@@ -162,10 +163,43 @@ def test_quarter_extracted_from_address() -> None:
 
 def test_quarter_from_address_direct() -> None:
     """The scalar helper the API's /locations endpoint reuses for its dropdown."""
-    assert quarter_from_address("Berlichingenstraße 15, Moabit, Mitte (10553)") == "Moabit"
-    assert quarter_from_address("Mitte (10559)") is None
-    assert quarter_from_address(None) is None
-    assert quarter_from_address(42) is None
+    address = "Berlichingenstraße 15, Moabit, Mitte (10553)"
+    assert quarter_from_address(address, "berlin") == "Moabit"
+    assert quarter_from_address(address, "hamburg") is None  # no Moabit there
+    assert quarter_from_address("Mitte (10559)", "berlin") is None
+    assert quarter_from_address(None, "berlin") is None
+    assert quarter_from_address(42, "berlin") is None
+
+
+@pytest.mark.parametrize(
+    ("city", "address", "expected"),
+    [
+        # no quarter given: a street, or the seller's own words, in its place
+        ("berlin", "Musterstraße 13, Berlin (13357)", None),
+        ("berlin", "Anschrift auf Anfrage, Unter den Linden, Mitte (14055)", None),
+        # Immowelt's other names for a quarter
+        ("frankfurt", "Kalbach, Frankfurt am Main (60437)", "Kalbach-Riedberg"),
+        ("frankfurt", "Kalbach-Riedberg, Frankfurt am Main (60438)", "Kalbach-Riedberg"),
+        ("berlin", "Karolinenhof, Berlin (12527)", "Schmöckwitz"),
+        ("dresden", "Pappritz, Dresden (01328)", "Gönnsdorf/Pappritz"),
+        # the same name is a quarter of one city and not of another
+        ("dresden", "Gohlis, Dresden (01156)", "Cossebaude/Mobschatz/Oberwartha"),
+        ("leipzig", "Gohlis, Leipzig (04155)", None),  # Gohlis-Nord, -Mitte or -Süd
+        # spelling
+        ("koeln", "Neustadt/Nord, Köln (50670)", "Neustadt-Nord"),
+        ("hannover", "Groß-Buchholz, Hannover (30655)", "Groß Buchholz"),
+    ],
+)
+def test_only_real_quarters_count(city: str, address: str, expected: str | None) -> None:
+    assert quarter_from_address(address, city) == expected
+
+
+def test_every_city_has_its_quarters() -> None:
+    assert set(QUARTERS) == set(CITIES)
+    for city, names in QUARTERS.items():
+        assert len(names) >= 25
+        # no two entries for one quarter, and each name finds itself
+        assert [official_quarter(city, name) for name in names] == list(names)
 
 
 def test_single_row_inference_path_has_no_target() -> None:

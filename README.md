@@ -114,6 +114,11 @@ building year, rented or vacant, balcony, garden, parking and commission
 (`scraper/card_details.py`; collected since 21 December 2026, not yet used by the
 model). The advert text itself is never stored: it can contain names and phone
 numbers.
+
+Only real quarters count as one: the name in an address is checked against the
+city's official list (`data/quarters.json`), and other names for the same quarter
+are merged into it. The names come from OpenStreetMap (© OpenStreetMap
+contributors, ODbL) and, for Leipzig, the city's open data.
 `scraper/immoscout.py` is a dormant placeholder (IS24 blocks plain HTTP entirely).
 
 Both portals do have official APIs, but neither is a free/self-serve option: IS24's

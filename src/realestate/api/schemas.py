@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from realestate.cities import fold, resolve_city
 from realestate.data.clean import DEFAULT_BOUNDS
+from realestate.data.quarters import official_quarter
 
 _AREA_MIN, _AREA_MAX = DEFAULT_BOUNDS.living_area_sqm
 _ROOMS_MIN, _ROOMS_MAX = DEFAULT_BOUNDS.rooms
@@ -65,6 +66,13 @@ class PredictRequest(BaseModel):
             value = value.strip()
             return value or None
         return value
+
+    @model_validator(mode="after")
+    def _quarter_name(self) -> PredictRequest:
+        # "Kalbach" and "Kalbach-Riedberg" are the same quarter. A name that
+        # isn't a quarter stays, so the answer can say it was ignored.
+        self.quarter = official_quarter(self.city, self.quarter) or self.quarter
+        return self
 
 
 class CityLocations(BaseModel):

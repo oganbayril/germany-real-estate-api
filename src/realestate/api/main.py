@@ -391,7 +391,7 @@ def _build_locations(predictor: PricePredictor | None) -> dict[str, CityLocation
             and (known_districts is None or district in known_districts)
         ):
             districts[city].add(district)
-        quarter = quarter_from_address(address)
+        quarter = quarter_from_address(address, city)
         if quarter and (known_quarters is None or quarter in known_quarters):
             quarters[city].add(quarter)
 

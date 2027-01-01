@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from realestate.data.quarters import QUARTERS
 from realestate.model.candidates import CANDIDATES
 from realestate.model.compare import compare_models
 
@@ -27,7 +28,7 @@ def synthetic_listings() -> pd.DataFrame:
             "city": cities,
             "district": rng.choice(["A", "B", "C", "D"], n),
             "postal_code": rng.choice(["10115", "20095", "04103"], n),
-            "address": "Somewhere, District (10115)",
+            "address": [f"{QUARTERS[c][0]}, District (10115)" for c in cities],
             "price_eur": price,
             "living_area_sqm": area,
             "rooms": rooms,

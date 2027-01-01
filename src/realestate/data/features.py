@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from realestate.cities import city_name, fold
+from realestate.data.quarters import official_quarter
 
 TARGET = "price_log"
 
@@ -123,7 +124,7 @@ def _postal_prefix(series: pd.Series | None, index: pd.Index) -> pd.Series:
 def _resolve_quarter(df: pd.DataFrame) -> pd.Series:
     """Use an explicit ``quarter`` column when given one (the API path); otherwise
     parse it out of ``address`` (the training path)."""
-    parsed = _quarter(df.get("address"), df.index)
+    parsed = _quarter(df)
     if "quarter" in df.columns:
         explicit = df["quarter"].astype("object")
         return explicit.where(explicit.notna() & (explicit != ""), parsed)
@@ -160,23 +161,26 @@ def split_postcode(address: str) -> tuple[str, str | None]:
     return address[: match.start()].strip(), digits if len(digits) == 5 else None
 
 
-def quarter_from_address(value: object) -> str | None:
+def quarter_from_address(value: object, city: object) -> str | None:
     """Ortsteil from an address like "Street 1, Moabit, Mitte (10553)" -> "Moabit".
 
     The address is ``[street,] quarter, district (plz)``. The quarter is the
     second-to-last comma segment once the "(plz)" tail is removed; if there is
-    only one segment (just the district), there is no quarter. Public because
-    the API's /locations endpoint reuses it to list real quarters for the demo
-    page's dropdown -- same parsing the model was actually trained on.
+    only one segment (just the district), there is no quarter. Nor is there when
+    what stands there isn't a quarter of ``city``: sellers leave it out ("Street
+    13, Berlin (13357)") or write something else. Public because the API's
+    /locations endpoint reuses it to list real quarters for the demo page's
+    dropdown -- same parsing the model was actually trained on.
     """
     if not isinstance(value, str):
         return None
     head, _ = split_postcode(value)
     parts = [p.strip() for p in head.split(",") if p.strip()]
-    return parts[-2] if len(parts) >= 2 else None
+    return official_quarter(city, parts[-2]) if len(parts) >= 2 else None
 
 
-def _quarter(series: pd.Series | None, index: pd.Index) -> pd.Series:
-    if series is None:
-        return pd.Series(index=index, dtype="object")
-    return pd.Series([quarter_from_address(v) for v in series], index=index, dtype="object")
+def _quarter(df: pd.DataFrame) -> pd.Series:
+    if "address" not in df.columns or "city" not in df.columns:
+        return pd.Series(index=df.index, dtype="object")
+    quarters = [quarter_from_address(a, c) for a, c in zip(df["address"], df["city"], strict=True)]
+    return pd.Series(quarters, index=df.index, dtype="object")

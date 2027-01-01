@@ -745,6 +745,45 @@ def test_locations_do_not_offer_a_quarter_of_another_city(client: TestClient) ->
     assert "Winterhude" not in client.get("/locations").json()["berlin"]["quarters"]
 
 
+@pytest.mark.parametrize(
+    "address", ["Musterstraße 13, Berlin (13357)", "Ruhige Lage, Unter den Linden, Mitte (14055)"]
+)
+def test_locations_offer_real_quarters_only(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    # even with a model from before January 2027, which learned such names
+    places = api_main.app.state.predictor.metadata["places"]["berlin"]
+    wrong = address.split(", ")[-2]
+    monkeypatch.setitem(places, "quarter", [*places["quarter"], wrong])
+    with api_main.session_scope() as session:
+        session.add(
+            Listing(
+                expose_id="street",
+                city="berlin",
+                price_eur=400_000,
+                living_area_sqm=70,
+                address=address,
+            )
+        )
+        session.commit()
+    assert client.get("/locations").json()["berlin"]["quarters"] == ["Prenzlauer Berg"]
+
+
+def test_predict_takes_other_names_of_a_quarter(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    places = api_main.app.state.predictor.metadata["places"]["berlin"]
+    monkeypatch.setitem(places, "quarter", [*places["quarter"], "Schmöckwitz"])
+    base = {"city": "berlin", "living_area_sqm": 70}
+
+    def ignored(quarter: str) -> list[str]:
+        return client.post("/predict", json={**base, "quarter": quarter}).json()["ignored"]
+
+    assert ignored("Karolinenhof") == []
+    assert ignored("prenzlauer berg") == []
+    assert ignored("Unter den Linden") == ["quarter"]
+
+
 def test_predict_503_without_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(registry, "_models_root", lambda: tmp_path)  # empty -> no model
     with TestClient(api_main.app) as c:

@@ -77,15 +77,16 @@ median % error for the kind of request is what `/predict` returns as
 `typical_error_pct`, next to a `price_range` (below).
 
 <!-- live:grades -->
-The live model, retrained 29 December 2026 and graded on all 7,367 cleaned listings,
+The live model, retrained 2 January 2027 and graded on all 7,935 cleaned listings,
 each by a model that saw nothing from the day it was scraped:
 
 | request | median APE | 8 in 10 asking prices, relative to the estimate |
 |---|---|---|
-| quarter or postal code, floor and energy class | 15.4 % | −28% to +36% |
-| quarter, no floor or energy class | 18.0 % | −31% to +42% |
-| city only | 19.2 % | −31% to +45% |
-| city, size and rooms only | 21.9 % | −34% to +52% |
+| quarter or postal code, floor and energy class | 15.7 % | −28% to +36% |
+| quarter, no floor or energy class | 18.4 % | −31% to +42% |
+| quarter the model knows from 1-2 listings, floor and energy class | 18.2 % | −34% to +37% |
+| city only | 19.2 % | −30% to +46% |
+| city, size and rooms only | 22.1 % | −34% to +52% |
 <!-- /live:grades -->
 
 (This table is refreshed after each retrain by `scripts/update_docs.py`;
@@ -117,8 +118,8 @@ from mid-November to 26 December, the figure on all listings stayed between
 second is watched for changes in the market.
 
 <!-- live:newest -->
-The 29 December 2026 retrain: 16.4 % on the 1,371 newest listings (15.4 % on all), which
-were listed 0.1 % above its estimates.
+The 2 January 2027 retrain: 16.0 % on the 1,450 newest listings (15.7 % on all), which
+were listed 0.9 % below its estimates.
 <!-- /live:newest -->
 
 **Older listings still help.** Trained on everything before four dates in
@@ -290,7 +291,7 @@ out the newest listings and the 1,000 must be among the older 80 %, so expect a
 first real verdict some weeks after the new scraper is deployed.
 
 <!-- live:card-facts -->
-Latest verdict (29 December 2026): not used yet: 289 training listings mention one, 1000 needed.
+Latest verdict (2 January 2027): not used yet: 466 training listings mention one, 1000 needed.
 <!-- /live:card-facts -->
 
 An early look on 26 December 2026, with 494 cleaned listings that mention one
@@ -460,7 +461,7 @@ Re-run with `realestate-compare-models`.
 
 - **Asking ≠ sold.** It models what sellers list, which runs above achieved
   prices, especially in a soft market.
-- **Small, non-random sample.** <!-- live:sample -->7,367 listings across 10 cities (Berlin 27%, Hannover only 253)<!-- /live:sample -->,
+- **Small, non-random sample.** <!-- live:sample -->7,935 listings across 10 cities (Berlin 27%, Hannover only 268)<!-- /live:sample -->,
   skewed toward
   whichever districts and filter combinations the scraper's sitemap-derived
   discovery has sampled so far. Not representative of the German market.
